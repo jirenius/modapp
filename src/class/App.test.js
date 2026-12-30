@@ -309,6 +309,27 @@ describe('App', () => {
 			});
 		});
 
+		it("discards a failed constructor's require callback and dependencies", t => {
+			let { app, createModule } = getContext();
+			const init = t.mock.fn();
+			return app.loadBundle({
+				dependency: createModule('dependency'),
+				broken: class {
+					constructor(app) {
+						app.require([ 'dependency' ], init);
+						throw new Error('Constructor error');
+					}
+				},
+				other: createModule('other')
+			}).then(result => {
+				assert.strictEqual(result.errors.broken.name, 'UnknownError');
+				assert.ok(result.modules.other);
+				assert.strictEqual(init.mock.callCount(), 0);
+				app.deactivate('dependency');
+				assert.strictEqual(app.getModule('other'), result.modules.other);
+			});
+		});
+
 		// Disabled because App rethrows the callback error on a later timer.
 		// it("loads loads modules that throws an exception in the require callback, deferring the exception", () => {
 		// 	let { app, createModule, verifyModules } = getContext();
@@ -610,6 +631,15 @@ describe('App', () => {
 	});
 
 	describe('require', () => {
+
+		it("rejects direct calls after a constructor throws", () => {
+			let { app, createModule } = getContext();
+			return app.loadBundle({
+				broken: createModule('broken', null, new Error('Constructor error'))
+			}).then(() => {
+				assert.throws(() => app.require([ 'a' ], () => {}), /constructor/);
+			});
+		});
 
 		it("throws an error when called directly", t => {
 			let { app, setModuleClasses, createModule } = getContext();
