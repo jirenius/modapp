@@ -68,6 +68,7 @@ class App {
 	/**
 	 * Register all classes before loading the bundle so its modules can require
 	 * each other in any order. Each module in the bundle is explicitly requested.
+	 * Retry consumers blocked by previously unavailable classes before resolving.
 	 * @throws {Error} If a class with the same name is already registered.
 	 * @param {Object.<string, Class>} bundle A key/value object where the key is the module name and the value is the app module class.
 	 * @returns {Promise.<App~loadResults>} Promise of the load results. Will always resolve.
@@ -78,11 +79,19 @@ class App {
 			if (this._moduleClass[modName]) {
 				throw new Error(`Module ${modName} already in cache. Handling not implemented yet`);
 			}
-
-			this._moduleClass[modName] = bundle[modName];
 		}
 
-		return this.loadModules(modNames);
+		const records = this._explicitRecords(modNames);
+		const recovered = [];
+		for (const record of records) {
+			this._moduleClass[record.name] = bundle[record.name];
+			if (record.error instanceof UnavailableError) {
+				record.error = null;
+				recovered.push(record);
+			}
+		}
+
+		return this._loadBatch(records, this._invalidateDependants(recovered));
 	}
 
 	/**
@@ -92,9 +101,7 @@ class App {
 	 * @returns {Promise.<App~loadResults>} Promise of the load results. Will always resolve.
 	 */
 	loadModules(moduleNames) {
-		const records = (moduleNames || []).map(name => this._getRecord(name));
-		for (const record of records) record.explicit = true;
-		return this._loadBatch(records);
+		return this._loadBatch(this._explicitRecords(moduleNames || []));
 	}
 
 	/**
@@ -159,7 +166,7 @@ class App {
 		root.error = null;
 		return this._loadBatch([ root ]).then(() => {
 			if (root.error) throw root.error;
-			const consumers = this._invalidateDependants(root);
+			const consumers = this._invalidateDependants([ root ]);
 			return this._loadBatch(consumers).then(() => root.instance);
 		});
 	}
@@ -167,12 +174,12 @@ class App {
 	/**
 	 * Forget only dependency failures. Walk through modules already being
 	 * loaded by another request, stopping at explicitly disabled modules.
-	 * @param {ModuleInstance} root Module that just became available.
+	 * @param {Array.<ModuleInstance>} roots Modules that just became available.
 	 * @returns {Array.<ModuleInstance>} Explicit consumers to retry.
 	 * @private
 	 */
-	_invalidateDependants(root) {
-		const affected = new Set([ root ]);
+	_invalidateDependants(roots) {
+		const affected = new Set(roots);
 		const consumers = [];
 		for (const current of affected) {
 			for (const dependant of current.dependants) {
@@ -242,18 +249,34 @@ class App {
 	}
 
 	/**
+	 * Mark all requested modules as explicit before starting any loads.
+	 * @param {Array.<string>} names Requested module names.
+	 * @returns {Array.<ModuleInstance>} Explicit module records.
+	 * @private
+	 */
+	_explicitRecords(names) {
+		return names.map(name => {
+			const record = this._getRecord(name);
+			record.explicit = true;
+			return record;
+		});
+	}
+
+	/**
 	 * A failed branch can finish before a sibling has requested a shared
 	 * dependency. Defer cleanup until all roots in this request have settled.
 	 * Independent requests can finish and clean up in either order.
 	 * @param {Array.<ModuleInstance>} roots Modules requested by the caller.
+	 * @param {Array.<ModuleInstance>} [retries] Consumers to retry in the same batch and omit from the results.
 	 * @returns {Promise.<App~loadResults>} Results for the requested modules.
 	 * @private
 	 */
-	_loadBatch(roots) {
+	_loadBatch(roots, retries = []) {
 		const cleanup = new Set();
-		return this._loadInstances(roots, cleanup, result => {
+		const records = retries.length ? roots.concat(retries) : roots;
+		return this._loadInstances(records, cleanup, () => {
 			this._cleanImplicits(cleanup);
-			return result;
+			return this._toLoadResults(roots);
 		});
 	}
 
@@ -261,7 +284,7 @@ class App {
 	 * Wait for the current load of each module and use the results together.
 	 * @param {Array.<ModuleInstance>} records Modules to load.
 	 * @param {Set.<ModuleInstance>} cleanup Implicit cleanup candidates for this request.
-	 * @param {Function} onLoad Receives the load results before another activation can intervene.
+	 * @param {Function} onLoad Runs once all records settle, before another activation can intervene.
 	 * @returns {Promise} Promise of the callback's return value.
 	 * @private
 	 */
@@ -271,13 +294,13 @@ class App {
 			if (records.some(record => !record.instance && !record.error)) {
 				return this._loadInstances(records, cleanup, onLoad);
 			}
-			return onLoad(this._toLoadResults(records));
+			return onLoad();
 		});
 	}
 
 	/**
 	 * Start at most one load for a module. Ready instances and errors are
-	 * cached until disposal or activation invalidates them.
+	 * cached until disposal, activation, or class registration invalidates them.
 	 * @param {ModuleInstance} record Module to load.
 	 * @param {Set.<ModuleInstance>} cleanup Cleanup candidates for this request.
 	 * @returns {?Promise} Pending load, or null if the result is already available.
@@ -366,7 +389,8 @@ class App {
 			return;
 		}
 
-		return this._loadInstances(dependencies, cleanup, result => {
+		return this._loadInstances(dependencies, cleanup, () => {
+			const result = this._toLoadResults(dependencies);
 			if (record.promise !== load || result.errors) {
 				if (record.promise === load) record.error = new BlockedError(record.name, result.errors);
 				for (const dependency of dependencies) cleanup.add(dependency);

@@ -215,6 +215,128 @@ describe('App', () => {
 			});
 		});
 
+		it('retries blocked consumers when a later bundle supplies a missing class', t => {
+			const app = new App();
+			const init = t.mock.fn();
+			return app.loadBundle({
+				consumer: function(app) {
+					app.require('dependency', init);
+				}
+			}).then(result => {
+				assert.strictEqual(result.errors.consumer.blockedBy.dependency.name, 'UnavailableError');
+				return app.loadBundle({ dependency: class {} });
+			}).then(result => {
+				assert.strictEqual(result.errors, null);
+				assert.deepStrictEqual(Object.keys(result.modules), [ 'dependency' ]);
+				assert.strictEqual(init.mock.callCount(), 1);
+				assert.strictEqual(init.mock.calls[0].arguments[0].dependency, result.modules.dependency);
+				assert.ok(app.getModule('consumer'));
+			});
+		});
+
+		it('reports a dependency deactivated by a retried consumer', () => {
+			const app = new App();
+			return app.loadBundle({
+				consumer: function(app) {
+					app.require('dependency', () => app.deactivate('dependency'));
+				}
+			}).then(() => app.loadBundle({ dependency: class {} }))
+				.then(result => {
+					assert.strictEqual(app.getModule('dependency'), undefined);
+					assert.deepStrictEqual(result.modules, {});
+					assert.deepStrictEqual(Object.keys(result.errors), [ 'dependency' ]);
+					assert.strictEqual(result.errors.dependency.name, 'DeactivatedError');
+				});
+		});
+
+		it('keeps an implicit dependency shared by a blocked retry and a slower bundle module', t => {
+			const { app, setModuleClasses, createModule, verifyModules } = getContext();
+			const shared = t.mock.fn(createModule('shared'));
+			setModuleClasses([
+				{ name: 'base', class: null },
+				{ name: 'shared', class: shared },
+				{ name: 'helper', class: createModule('helper', [ 'shared' ]) }
+			]);
+
+			return app.loadBundle({
+				inactive: createModule('inactive'),
+				consumer: createModule('consumer', [ 'base', 'shared', 'inactive' ])
+			}).then(() => {
+				assert.strictEqual(shared.mock.callCount(), 1);
+				assert.strictEqual(app.getModule('shared'), undefined);
+				return app.loadBundle({
+					base: createModule('base'),
+					other: createModule('other', [ 'helper' ])
+				});
+			}).then(result => {
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(shared.mock.callCount(), 2);
+				verifyModules([ 'base', 'other', 'helper', 'shared' ]);
+			});
+		});
+
+		it('retries a shared consumer once when several missing classes arrive together', t => {
+			const app = new App();
+			const init = t.mock.fn();
+			const consumer = t.mock.fn(function(app) {
+				app.require([ 'a', 'b' ], init);
+			});
+			return app.loadBundle({ consumer }).then(() => {
+				const bundle = { a: class {}, b: class {} };
+				assert.throws(() => app.loadBundle({ a: bundle.a, consumer }), /already in cache/);
+				return app.loadBundle(bundle);
+			}).then(result => {
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(consumer.mock.callCount(), 2);
+				assert.strictEqual(init.mock.callCount(), 1);
+				assert.deepStrictEqual(init.mock.calls[0].arguments[0], result.modules);
+			});
+		});
+
+		it('recovers through an implicit dependency and reports only remaining blockers', t => {
+			const init = t.mock.fn();
+			const helper = function(app) {
+				app.require([ 'a', 'b' ], modules => { this.modules = modules; });
+			};
+			const app = new App(null, {
+				moduleClass: name => name === 'helper' ? Promise.resolve(helper) : Promise.reject(new Error('Missing class'))
+			});
+			return app.loadBundle({
+				consumer: function(app) {
+					app.require('helper', init);
+				}
+			}).then(() => app.loadBundle({ a: class {} }))
+				.then(result => {
+					assert.strictEqual(result.errors, null);
+					assert.strictEqual(init.mock.callCount(), 0);
+					return app.loadModules([ 'consumer' ]);
+				}).then(result => {
+					const blockers = result.errors.consumer.blockedBy.helper.blockedBy;
+					assert.deepStrictEqual(Object.keys(blockers), [ 'b' ]);
+					return app.loadBundle({ b: class {} });
+				}).then(result => {
+					assert.strictEqual(result.errors, null);
+					assert.strictEqual(init.mock.callCount(), 1);
+					const modules = init.mock.calls[0].arguments[0].helper.modules;
+					assert.strictEqual(modules.a, app.getModule('a'));
+					assert.strictEqual(modules.b, result.modules.b);
+				});
+		});
+
+		it('respects disabled modules when supplying a previously missing class', () => {
+			const app = new App({ dependency: { active: false }});
+			return app.loadModules([ 'dependency' ]).then(result => {
+				assert.strictEqual(result.errors.dependency.name, 'UnavailableError');
+				return app.loadBundle({ dependency: class {} });
+			}).then(result => {
+				assert.strictEqual(result.errors.dependency.name, 'DeactivatedError');
+				assert.strictEqual(app.getModule('dependency'), undefined);
+				return app.activate('dependency');
+			}).then(instance => {
+				assert.ok(instance);
+			});
+		});
+
 		it('loads multiple modules in require chain', () => {
 			let { app, createModule, verifyModules } = getContext();
 			return app.loadBundle({
