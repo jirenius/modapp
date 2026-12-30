@@ -447,7 +447,12 @@ class App {
 			}
 		}
 
-		if (instance.dispose) instance.dispose();
+		try {
+			if (instance.dispose) instance.dispose();
+		} catch (err) {
+			// A failing module must not interrupt cleanup of the rest of the graph.
+			console.error(`Failed to dispose module ${record.name}.`, err);
+		}
 		this._cleanImplicits(record.requires);
 	}
 

@@ -624,6 +624,29 @@ describe('App', () => {
 			});
 		});
 
+		it('resolves a blocked load and cleans remaining implicit modules when dispose throws', t => {
+			const log = t.mock.method(console, 'error', () => {});
+			const failure = new Error('Failed to dispose');
+			const { app, setModuleClasses, createModule, verifyModules } = getContext();
+			setModuleClasses([
+				{ name: 'broken', class: class { dispose() { throw failure; } } },
+				{ name: 'helper', class: createModule('helper') },
+				{ name: 'missing', class: null }
+			]);
+
+			return app.loadBundle({
+				consumer: createModule('consumer', [ 'broken', 'helper', 'missing' ]),
+				other: createModule('other')
+			}).then(result => {
+				assert.strictEqual(result.errors.consumer.blockedBy.missing.name, 'UnavailableError');
+				assert.ok(result.modules.other);
+				assert.strictEqual(app.getModule('broken'), undefined);
+				verifyModules([ 'other' ]);
+				assert.strictEqual(log.mock.callCount(), 1);
+				assert.strictEqual(log.mock.calls[0].arguments[1], failure);
+			});
+		});
+
 		it("keeps an exlicitly loaded module without dependants", () => {
 			let { app, setModuleClasses, createModule, verifyModules } = getContext();
 			setModuleClasses([
@@ -1198,6 +1221,30 @@ describe('App', () => {
 			}).then(() => {
 				assert.strictEqual(init.mock.callCount(), 1);
 				assert.strictEqual(init.mock.calls[0].arguments[0].helper, app.getModule('helper'));
+			});
+		});
+
+		it('continues deactivation and implicit cleanup when a dependant throws during disposal', t => {
+			const log = t.mock.method(console, 'error', () => {});
+			const { app, setModuleClasses, createModule, verifyModules } = getContext();
+			setModuleClasses([{ name: 'helper', class: createModule('helper') }]);
+			return app.loadBundle({
+				base: createModule('base'),
+				broken: createModule('broken', [ 'base', 'helper' ]),
+				sibling: createModule('sibling', [ 'base' ])
+			}).then(({ modules }) => {
+				const dispose = modules.broken.dispose;
+				modules.broken.dispose = () => {
+					dispose();
+					throw new Error('Failed to dispose');
+				};
+				app.deactivate('base');
+				verifyModules([]);
+				assert.strictEqual(log.mock.callCount(), 1);
+				assert.match(log.mock.calls[0].arguments[0], /broken/);
+				return app.activate('base');
+			}).then(() => {
+				verifyModules([ 'base', 'broken', 'helper', 'sibling' ]);
 			});
 		});
 
