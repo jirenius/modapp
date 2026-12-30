@@ -434,13 +434,16 @@ App properties.
 <a name="App+loadBundle"></a>
 
 ### app.loadBundle(bundle) ⇒ [<code>Promise.&lt;loadResults&gt;</code>](#App..loadResults)
-Loads an app module bundle, creating an explicit instance of each app module class.<br>
-If a moduleClass already exist for a given name, loadBundle will dispose the previously
-loaded version and replace it with a new instance.
-The returned promise will always resolve.
+Register all classes before loading the bundle so its modules can require
+each other in any order. Each module in the bundle is explicitly requested.
+Retry consumers blocked by previously unavailable classes before resolving.
 
 **Kind**: instance method of [<code>App</code>](#App)  
 **Returns**: [<code>Promise.&lt;loadResults&gt;</code>](#App..loadResults) - Promise of the load results. Will always resolve.  
+**Throws**:
+
+- <code>Error</code> If a class with the same name is already registered.
+
 
 | Param | Type | Description |
 | --- | --- | --- |
@@ -449,8 +452,8 @@ The returned promise will always resolve.
 <a name="App+loadModules"></a>
 
 ### app.loadModules(moduleNames) ⇒ [<code>Promise.&lt;loadResults&gt;</code>](#App..loadResults)
-Loads a set of modules, creating an instance for each if there is none, fetching the module
-class from the server if needed.
+Request modules explicitly, sharing any pending loads. Explicit modules
+remain loaded when their last consumer is disposed.
 
 **Kind**: instance method of [<code>App</code>](#App)  
 **Returns**: [<code>Promise.&lt;loadResults&gt;</code>](#App..loadResults) - Promise of the load results. Will always resolve.  
@@ -474,9 +477,8 @@ Gets a loaded and active module.
 <a name="App+deactivate"></a>
 
 ### app.deactivate(moduleName)
-Deactivates a previously loaded (explicitly or implicitly through require) module,
-and disposes its instance. Any recursivly dependant module will also be disposed along
-with any implicitly loaded module with all its dependants being disposed.
+Disable a module until activate() is called for it. Dispose its dependants
+and any implicit dependencies that no active consumer still needs.
 
 **Kind**: instance method of [<code>App</code>](#App)  
 
@@ -487,16 +489,15 @@ with any implicitly loaded module with all its dependants being disposed.
 <a name="App+activate"></a>
 
 ### app.activate(moduleName) ⇒ <code>Promise.&lt;AppModule, Error&gt;</code>
-Activates a previously deactivated module by creating a new module instance.<br>
-Any other module that has been blocked loading due to being dependant upon the
-deactivated module, will also be loaded.
+Enable a previously deactivated module. Once it is ready, retry affected
+explicit consumers. Their constructors request any implicit dependencies.
 
 **Kind**: instance method of [<code>App</code>](#App)  
-**Returns**: <code>Promise.&lt;AppModule, Error&gt;</code> - Promise of the app module.  
+**Returns**: <code>Promise.&lt;AppModule, Error&gt;</code> - The activated instance, or its load error.  
 
 | Param | Type | Description |
 | --- | --- | --- |
-| moduleName | <code>string</code> | Name of module to activate. |
+| moduleName | <code>string</code> | Name of the module to activate. |
 
 <a name="App+update"></a>
 
@@ -515,17 +516,15 @@ If no module class is provided, update will try fetching the module class from t
 <a name="App+require"></a>
 
 ### app.require(moduleNames, callback) ⇒ <code>this</code>
-Requires an app module or a set of app modules.<br>
-May only be called within an app module [constructor](#AppModule+constructor).<br>
-If a required module has not yet been loaded, an instance of if will be created
-	 . If any of the required modules cannot be created,
-the returned promise will be rejected, and the module that called the require will not
-be loaded.<br>
-If any modules that has been created during this call also calls [require](#App+require)
-within their constructors, those require requests will be queued to be handled after
-all modules on the initial request has been loaded.
+Declare all dependencies in one call inside an [constructor](#AppModule+constructor). The callback
+receives ready instances, or runs immediately for an empty list. A failed
+dependency blocks the caller and prevents its callback from running.
 
 **Kind**: instance method of [<code>App</code>](#App)  
+**Throws**:
+
+- <code>Error</code> If called outside a module constructor or more than once per construction.
+
 
 | Param | Type | Description |
 | --- | --- | --- |
