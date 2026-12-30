@@ -515,15 +515,10 @@ If no module class is provided, update will try fetching the module class from t
 <a name="App+require"></a>
 
 ### app.require(moduleNames, callback) ⇒ <code>this</code>
-Requires an app module or a set of app modules.<br>
-May only be called within an app module [constructor](#AppModule+constructor).<br>
-If a required module has not yet been loaded, an instance of if will be created
-	 . If any of the required modules cannot be created,
-the returned promise will be rejected, and the module that called the require will not
-be loaded.<br>
-If any modules that has been created during this call also calls [require](#App+require)
-within their constructors, those require requests will be queued to be handled after
-all modules on the initial request has been loaded.
+Declare all dependencies in one call inside an app module [constructor](#AppModule+constructor).
+The callback receives ready instances, or runs immediately for an empty list.
+A failed dependency blocks the caller and prevents its callback from running.
+Calling `app.require()` outside a module constructor or more than once per construction throws an error.
 
 **Kind**: instance method of [<code>App</code>](#App)  
 

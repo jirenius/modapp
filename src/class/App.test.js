@@ -632,6 +632,53 @@ describe('App', () => {
 
 	describe('require', () => {
 
+		it("rejects a second require instead of replacing the first dependency", t => {
+			const app = new App();
+			const init = t.mock.fn();
+			return app.loadBundle({
+				available: class {},
+				consumer: function(app) {
+					app.require([ 'missing' ], init);
+					app.require('available', init);
+				}
+			}).then(result => {
+				assert.ok(result.errors && result.errors.consumer);
+				assert.strictEqual(result.errors.consumer.name, 'UnknownError');
+				assert.match(result.errors.consumer.error.message, /only be called once/);
+				assert.strictEqual(init.mock.callCount(), 0);
+				assert.strictEqual(app.getModule('consumer'), undefined);
+			});
+		});
+
+		it("preserves the first request when the constructor catches a duplicate call", t => {
+			const app = new App();
+			const init = t.mock.fn();
+			return app.loadBundle({
+				dependency: class {},
+				consumer: function(app) {
+					app.require('dependency', init);
+					assert.throws(() => app.require([], init), /only be called once/);
+				}
+			}).then(result => {
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(init.mock.callCount(), 1);
+				assert.strictEqual(init.mock.calls[0].arguments[0].dependency, result.modules.dependency);
+			});
+		});
+
+		it("counts an empty require before invoking its immediate callback", () => {
+			const app = new App();
+			return app.loadBundle({
+				consumer: function(app) {
+					app.require([], () => {
+						assert.throws(() => app.require([], () => {}), /only be called once/);
+					});
+				}
+			}).then(result => {
+				assert.strictEqual(result.errors, null);
+			});
+		});
+
 		it("rejects direct calls after a constructor throws", () => {
 			let { app, createModule } = getContext();
 			return app.loadBundle({

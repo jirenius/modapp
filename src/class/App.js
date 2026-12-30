@@ -201,9 +201,10 @@ class App {
 	}
 
 	/**
-	 * Declare dependencies inside an {@link AppModule#constructor}. The callback
+	 * Declare all dependencies in one call inside an {@link AppModule#constructor}. The callback
 	 * receives ready instances, or runs immediately for an empty list. A failed
 	 * dependency blocks the caller and prevents its callback from running.
+	 * @throws {Error} If called outside a module constructor or more than once per construction.
 	 * @param {string|Array.<string>} moduleNames The name of a module, or an array of module names
 	 * @param {App~requireCallback} callback Require callback on success
 	 * @returns {this}
@@ -212,7 +213,11 @@ class App {
 		if (!this._require) {
 			throw new Error("App.require may only be called from an AppModule's constructor when created by the App.");
 		}
+		if (this._require.called) {
+			throw new Error("App.require may only be called once per module constructor. Pass all dependencies in one array.");
+		}
 
+		this._require.called = true;
 		if (moduleNames && moduleNames.length) {
 			this._require.moduleNames = typeof moduleNames === 'string' ? [ moduleNames ] : moduleNames;
 			this._require.callback = callback;
@@ -336,7 +341,7 @@ class App {
 	_createInstance(record, modClass, params, cleanup) {
 		const load = record.promise;
 		let instance;
-		const request = {};
+		const request = { called: false };
 		this._require = request;
 		try {
 			instance = new modClass(this, params);
