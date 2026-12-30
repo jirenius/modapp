@@ -352,24 +352,24 @@ class App {
 	 */
 	_createInstance(modInst, modClass, params) {
 		// Create new module instance
+		let require;
 		this._catchRequire = true;
 		try {
 			modInst.instance = new modClass(this, params);
+			require = this._require;
 		} catch (ex) {
 			modInst.setState('error', ex);
 			return Promise.resolve(modInst);
+		} finally {
+			this._catchRequire = false;
+			this._require = null;
 		}
-		this._catchRequire = false;
 
 		// Quick escape if module had no dependencies
-		if (!this._require) {
+		if (!require) {
 			modInst.setState('ready');
 			return Promise.resolve(modInst);
 		}
-
-		// Store away the caught require
-		let require = this._require;
-		this._require = null;
 
 		// Set requires
 		modInst.setRequires(require.moduleNames);
