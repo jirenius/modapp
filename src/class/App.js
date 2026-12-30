@@ -1,4 +1,9 @@
 import ModuleInstance from './ModuleInstance.js';
+import BlockedError from '../error/BlockedError.js';
+import CircularDependencyError from '../error/CircularDependencyError.js';
+import DeactivatedError from '../error/DeactivatedError.js';
+import UnavailableError from '../error/UnavailableError.js';
+import UnknownError from '../error/UnknownError.js';
 import { uri } from 'modapp-utils';
 
 /**
@@ -45,12 +50,10 @@ class App {
 		this._moduleClassCallback = opt.moduleClass || null;
 		this._props = opt.props || {};
 
-		// Module storage
-		this._module = {}; // Holds all ModuleInstances
-		this._moduleClass = {}; // Holds all AppModule classes
+		this._module = Object.create(null); // Persistent records, indexed by name.
+		this._moduleClass = Object.create(null); // Classes survive disposal.
 
-		// Require
-		this._catchRequire = false; // Holds required modules
+		// Only a constructor running synchronously inside _createInstance can call require().
 		this._require = null;
 	}
 
@@ -63,19 +66,15 @@ class App {
 	}
 
 	/**
-	 * Loads an app module bundle, creating an explicit instance of each app module class.<br>
-	 * If a moduleClass already exist for a given name, loadBundle will dispose the previously
-	 * loaded version and replace it with a new instance.
-	 * The returned promise will always resolve.
+	 * Register all classes before loading the bundle so its modules can require
+	 * each other in any order. Each module in the bundle is explicitly requested.
+	 * @throws {Error} If a class with the same name is already registered.
 	 * @param {Object.<string, Class>} bundle A key/value object where the key is the module name and the value is the app module class.
 	 * @returns {Promise.<App~loadResults>} Promise of the load results. Will always resolve.
 	 */
 	loadBundle(bundle) {
-		var i, modName, modNames = Object.keys(bundle);
-
-		// Put all module classes in _moduleClass cache
-		for (i = 0; i < modNames.length; i++) {
-			modName = modNames[i];
+		const modNames = Object.keys(bundle);
+		for (const modName of modNames) {
 			if (this._moduleClass[modName]) {
 				throw new Error(`Module ${modName} already in cache. Handling not implemented yet`);
 			}
@@ -87,13 +86,15 @@ class App {
 	}
 
 	/**
-	 * Loads a set of modules, creating an instance for each if there is none, fetching the module
-	 * class from the server if needed.
+	 * Request modules explicitly, sharing any pending loads. Explicit modules
+	 * remain loaded when their last consumer is disposed.
 	 * @param {Array.<string>} moduleNames An array of module names
 	 * @returns {Promise.<App~loadResults>} Promise of the load results. Will always resolve.
 	 */
 	loadModules(moduleNames) {
-		return this._loadInstances(moduleNames);
+		const records = (moduleNames || []).map(name => this._getRecord(name));
+		for (const record of records) record.explicit = true;
+		return this._loadBatch(records);
 	}
 
 	/**
@@ -102,26 +103,25 @@ class App {
 	 * @returns {object} Module instance, or undefined if it is not loaded and active.
 	 */
 	getModule(moduleName) {
-		let modInst = this._module[moduleName];
-		return modInst && modInst.state == 'ready'
-			? modInst.instance
-			: undefined;
+		const record = this._module[moduleName];
+		return record && record.instance;
 	}
 
 	/**
-	 * Converts an array of ModuleInstance's to an {@link App~loadResults} object.
-	 * @param {Array.<ModuleInstance>} modInsts Array of ModuleInstance objects.
+	 * Collect current errors by dependency name for both load results and BlockedError.
+	 * @param {Array.<ModuleInstance>} records Module records.
 	 * @returns {App~loadResults} Load results object.
 	 * @private
 	 */
-	_toLoadResults(modInsts) {
-		let modules = {}, errors = null;
-		for (let i = 0, modInst; (modInst = modInsts[i]); i++) {
-			if (modInst.error) {
+	_toLoadResults(records) {
+		const modules = {};
+		let errors = null;
+		for (const record of records) {
+			if (record.error) {
 				errors = errors || {};
-				errors[modInst.name] = modInst.error;
+				errors[record.name] = record.error;
 			} else {
-				modules[modInst.name] = modInst.instance;
+				modules[record.name] = record.instance;
 			}
 		}
 
@@ -129,98 +129,62 @@ class App {
 	}
 
 	/**
-	 * Deactivates a previously loaded (explicitly or implicitly through require) module,
-	 * and disposes its instance. Any recursivly dependant module will also be disposed along
-	 * with any implicitly loaded module with all its dependants being disposed.
+	 * Disable a module until activate() is called for it. Dispose its dependants
+	 * and any implicit dependencies that no active consumer still needs.
 	 * @param {string} moduleName Name of module to deactivate
 	 */
 	deactivate(moduleName) {
-		let modInst = this._module[moduleName];
-		if (!modInst) {
+		const record = this._module[moduleName];
+		if (!record) {
 			throw new Error(`Module ${moduleName} is not loaded.`);
 		}
 
-		this._disposeInstance(modInst, 'deactivated');
+		record.enabled = false;
+		this._disposeInstance(record, new DeactivatedError(moduleName));
 	}
 
 	/**
-	 * Activates a previously deactivated module by creating a new module instance.<br>
-	 * Any other module that has been blocked loading due to being dependant upon the
-	 * deactivated module, will also be loaded.
-	 * @param {string} moduleName Name of module to activate.
-	 * @returns {Promise.<AppModule, Error>} Promise of the app module.
+	 * Enable a previously deactivated module. Once it is ready, retry affected
+	 * explicit consumers. Their constructors request any implicit dependencies.
+	 * @param {string} moduleName Name of the module to activate.
+	 * @returns {Promise.<AppModule, Error>} The activated instance, or its load error.
 	 */
 	activate(moduleName) {
-		let modInst = this._module[moduleName];
-		if (!modInst || modInst.state !== 'deactivated') {
+		const root = this._module[moduleName];
+		if (!root || root.enabled !== false) {
 			throw new Error(`Module ${moduleName} is not deactivated.`);
 		}
 
-		return this._startLoad(modInst).then(() => {
-			if (modInst.error) {
-				throw modInst.error;
-			}
-
-			return this._reloadDependants(modInst).then(() => modInst.instance);
+		root.enabled = true;
+		root.error = null;
+		return this._loadBatch([ root ]).then(() => {
+			if (root.error) throw root.error;
+			const consumers = this._invalidateDependants(root);
+			return this._loadBatch(consumers).then(() => root.instance);
 		});
 	}
 
 	/**
-	 * Reloads the modules affected by an activation as a single batch.
-	 * @param {ModuleInstance} modInst Reactivated module
-	 * @returns {Promise.<Array.<ModuleInstance>>} Promise of the reloaded dependants.
+	 * Forget only dependency failures. Walk through modules already being
+	 * loaded by another request, stopping at explicitly disabled modules.
+	 * @param {ModuleInstance} root Module that just became available.
+	 * @returns {Array.<ModuleInstance>} Explicit consumers to retry.
 	 * @private
 	 */
-	_reloadDependants(modInst) {
-		const affected = new Set([ modInst ]);
-		const reload = new Set();
-		for (const parent of affected) {
-			for (const name of parent.dependants) {
-				const dependant = this._module[name];
-				if (affected.has(dependant)) continue;
-
-				if (dependant.state === 'blocked' || dependant.state === 'passive') {
-					if (dependant.explicit) {
-						reload.add(dependant);
-					} else {
-						// Leave unused branches dormant until a consumer requires them.
-						dependant.setState('passive');
-					}
-				} else if (!dependant.isActive()) {
-					continue;
+	_invalidateDependants(root) {
+		const affected = new Set([ root ]);
+		const consumers = [];
+		for (const current of affected) {
+			for (const dependant of current.dependants) {
+				if (affected.has(dependant) || !dependant.enabled) continue;
+				if (dependant.error instanceof BlockedError) {
+					dependant.error = null;
+					if (dependant.explicit) consumers.push(dependant);
 				}
-				// Another activation may already be loading this module while
-				// some of its dependants are still blocked.
 				affected.add(dependant);
 			}
 		}
-
-		// Include the implicit dependencies of reloading consumers up front.
-		// Otherwise a shorter, blocked branch can dispose a shared dependency
-		// before a longer branch has registered its interest.
-		for (const current of reload) {
-			for (const name of current.requires) {
-				const dependency = this._module[name];
-				if (dependency.state === 'passive') {
-					affected.add(dependency);
-					reload.add(dependency);
-				}
-			}
-		}
-
-		// Reloaded modules will register their dependencies again in require().
-		for (const current of affected) {
-			current.dependants = current.dependants.filter(name => !reload.has(this._module[name]));
-		}
-		return Promise.all(Array.from(reload, current => this._startLoad(current))).then(instances => {
-			// A constructor can change its requirements or fail before calling require().
-			for (const current of instances) {
-				if (current.state === 'ready') {
-					this._cleanImplicit(current);
-				}
-			}
-			return instances;
-		});
+		return consumers;
 	}
 
 	// eslint-disable-next-line valid-jsdoc
@@ -237,27 +201,21 @@ class App {
 	}
 
 	/**
-	 * Requires an app module or a set of app modules.<br>
-	 * May only be called within an app module [constructor]{@link AppModule#constructor}.<br>
-	 * If a required module has not yet been loaded, an instance of if will be created
-	 . If any of the required modules cannot be created,
-	 * the returned promise will be rejected, and the module that called the require will not
-	 * be loaded.<br>
-	 * If any modules that has been created during this call also calls {@link App#require}
-	 * within their constructors, those require requests will be queued to be handled after
-	 * all modules on the initial request has been loaded.
+	 * Declare dependencies inside an {@link AppModule#constructor}. The callback
+	 * receives ready instances, or runs immediately for an empty list. A failed
+	 * dependency blocks the caller and prevents its callback from running.
 	 * @param {string|Array.<string>} moduleNames The name of a module, or an array of module names
 	 * @param {App~requireCallback} callback Require callback on success
 	 * @returns {this}
 	 */
 	require(moduleNames, callback) {
-		// Check if call doesn't origin from module creation inside of App
-		if (!this._catchRequire) {
+		if (!this._require) {
 			throw new Error("App.require may only be called from an AppModule's constructor when created by the App.");
 		}
 
 		if (moduleNames && moduleNames.length) {
-			this._require = { moduleNames, callback };
+			this._require.moduleNames = typeof moduleNames === 'string' ? [ moduleNames ] : moduleNames;
+			this._require.callback = callback;
 		} else {
 			callback({});
 		}
@@ -266,249 +224,199 @@ class App {
 	}
 
 	/**
-	 * Loads a list of modules.
-	 * @param {Array.<string>} modNames Array of module names to load
-	 * @param {string} [loadedBy] Name of module loading the instances. Defaults to null.
-	 * @param {Function} [onLoad] Consumes the load results as soon as all current loads settle.
-	 * @returns {Promise} Promise of the load results or the callback's return value.
+	 * Look up the persistent record shared by explicit and implicit loads.
+	 * @param {string} name Module name.
+	 * @returns {ModuleInstance} The module record.
 	 * @private
 	 */
-	_loadInstances(modNames, loadedBy = null, onLoad = result => result) {
-		const promises = Array.from(modNames || [], name => this._loadInstance(name, loadedBy));
-		return Promise.all(promises).then(modInsts => {
-			// Another activation may have replaced a blocked dependency's load
-			// while we were waiting. Consume the results only after its new load.
-			if (modInsts.some((modInst, i) => modInst.promise !== promises[i] || modInst.state === 'passive')) {
-				return this._loadInstances(modNames, loadedBy, onLoad);
-			}
-			return onLoad(this._toLoadResults(modInsts));
+	_getRecord(name) {
+		if (!this._module[name]) {
+			this._module[name] = new ModuleInstance(name);
+		}
+		return this._module[name];
+	}
+
+	/**
+	 * A failed branch can finish before a sibling has requested a shared
+	 * dependency. Defer cleanup until all roots in this request have settled.
+	 * Independent requests can finish and clean up in either order.
+	 * @param {Array.<ModuleInstance>} roots Modules requested by the caller.
+	 * @returns {Promise.<App~loadResults>} Results for the requested modules.
+	 * @private
+	 */
+	_loadBatch(roots) {
+		const cleanup = new Set();
+		return this._loadInstances(roots, cleanup, result => {
+			this._cleanImplicits(cleanup);
+			return result;
 		});
 	}
 
 	/**
-	 * Loads a module instance. If the module has not been loaded previously, a new instance will
-	 * be created.
-	 * @param {string} modName Name of the module.
-	 * @param {string} [loadedBy] Name of module loading the instance.
-	 * @returns {Promise.<ModuleInstance>} A promise of the module instance. Will always resolve.
+	 * Wait for the current load of each module and use the results together.
+	 * @param {Array.<ModuleInstance>} records Modules to load.
+	 * @param {Set.<ModuleInstance>} cleanup Implicit cleanup candidates for this request.
+	 * @param {Function} onLoad Receives the load results before another activation can intervene.
+	 * @returns {Promise} Promise of the callback's return value.
 	 * @private
 	 */
-	_loadInstance(modName, loadedBy) {
-		let modInst = this._module[modName];
-		const checkActiveFlag = !modInst;
-		if (!modInst) {
-			modInst = new ModuleInstance(modName);
-			this._module[modName] = modInst;
-		}
-
-		if (loadedBy) {
-			modInst.addDependant(loadedBy);
-		} else {
-			modInst.setExplicit();
-		}
-
-		if (modInst.promise && modInst.state !== 'passive') {
-			return modInst.promise;
-		}
-
-		return this._startLoad(modInst, checkActiveFlag);
+	_loadInstances(records, cleanup, onLoad) {
+		return Promise.all(records.map(record => this._loadInstance(record, cleanup))).then(() => {
+			// An overlapping activation may have invalidated a previously blocked record.
+			if (records.some(record => !record.instance && !record.error)) {
+				return this._loadInstances(records, cleanup, onLoad);
+			}
+			return onLoad(this._toLoadResults(records));
+		});
 	}
 
 	/**
-	 * Starts a load shared by explicit requests, implicit dependencies and reactivation.
-	 * @param {ModuleInstance} modInst Module to load
-	 * @param {boolean} [checkActiveFlag] Check the initial configuration on first load.
-	 * @returns {Promise.<ModuleInstance>} Promise of the module instance.
+	 * Start at most one load for a module. Ready instances and errors are
+	 * cached until disposal or activation invalidates them.
+	 * @param {ModuleInstance} record Module to load.
+	 * @param {Set.<ModuleInstance>} cleanup Cleanup candidates for this request.
+	 * @returns {?Promise} Pending load, or null if the result is already available.
 	 * @private
 	 */
-	_startLoad(modInst, checkActiveFlag = false) {
-		modInst.setState('loading');
-		modInst.promise = this._getModuleClass(modInst.name)
-			.then(modClass => {
-				const params = this._getModuleParams(modInst.name);
-				if (checkActiveFlag && !this._isTrue(params.active)) {
-					modInst.setState('deactivated');
-					return modInst;
-				}
+	_loadInstance(record, cleanup) {
+		if (record.promise || record.instance || record.error) return record.promise;
 
-				return this._createInstance(modInst, modClass, params);
+		record.setRequires([]);
+		const load = this._getModuleClass(record.name)
+			.then(modClass => {
+				// A cancelled lookup must not overwrite a newer class or instance.
+				if (record.promise !== load) return;
+				this._moduleClass[record.name] = modClass;
+				const params = this._getModuleParams(record.name);
+				if (record.enabled === null) {
+					record.enabled = this._isTrue(params.active);
+				}
+				if (!record.enabled) {
+					record.error = new DeactivatedError(record.name);
+					return;
+				}
+				return this._createInstance(record, modClass, params, cleanup);
 			})
 			.catch(err => {
-				modInst.setState('unavailable', err);
-				return modInst;
+				if (record.promise === load) record.error = new UnavailableError(record.name, err);
+			})
+			.then(() => {
+				if (record.promise === load) record.promise = null;
 			});
-
-		return modInst.promise;
+		record.promise = load;
+		return load;
 	}
 
 	/**
-	 * Gets a module class from the cache, or fetches it using
+	 * Read a registered class or ask the application to fetch it.
 	 * @param {string} modName Name of the module.
 	 * @returns {Promise.<Class, Error>} Promise of a AppModule class.
 	 * @private
 	 */
 	_getModuleClass(modName) {
-		// Check if module is already loaded
-		let modClass = this._moduleClass[modName];
-		if (modClass) {
-			return Promise.resolve(modClass);
+		if (this._moduleClass[modName]) {
+			return Promise.resolve(this._moduleClass[modName]);
 		}
-
-		// Check if we have a callback to get it with
 		if (this._moduleClassCallback) {
-			// Get the class. We don't cache the promise
-			// as we expect only one call per module instance
-			return this._moduleClassCallback(modName)
-				.then(modClass => {
-					this._moduleClass[modName] = modClass;
-					return modClass;
-				});
+			return this._moduleClassCallback(modName);
 		}
-
 		return Promise.reject(new Error("No module class callback available."));
 	}
 
 	/**
-	 * Tries to create an instance of a module
-	 * @param {ModuleInstance} modInst Module instance object
-	 * @param {Class.<AppModule>} modClass AppModule class
-	 * @param {object} params Parameters to pass to modClass.
-	 * @returns {Promise.<ModuleInstance>} A promise of the module instance. Will always resolve.
+	 * Construct a module privately. Publish it only after its current
+	 * dependencies are ready, immediately before running the require callback.
+	 * @param {ModuleInstance} record Module being loaded.
+	 * @param {Class.<AppModule>} modClass Module class.
+	 * @param {object} params Constructor options.
+	 * @param {Set.<ModuleInstance>} cleanup Cleanup candidates for this request.
+	 * @returns {Promise|undefined} Pending dependency loads, if any.
 	 * @private
 	 */
-	_createInstance(modInst, modClass, params) {
-		// Create new module instance
-		let require;
-		this._catchRequire = true;
+	_createInstance(record, modClass, params, cleanup) {
+		const load = record.promise;
+		let instance;
+		const request = {};
+		this._require = request;
 		try {
-			modInst.instance = new modClass(this, params);
-			require = this._require;
-		} catch (ex) {
-			modInst.setState('error', ex);
-			return Promise.resolve(modInst);
+			instance = new modClass(this, params);
+		} catch (err) {
+			if (record.promise === load) record.error = new UnknownError(record.name, err);
+			return;
 		} finally {
-			this._catchRequire = false;
 			this._require = null;
 		}
 
-		// Quick escape if module had no dependencies
-		if (!require) {
-			modInst.setState('ready');
-			return Promise.resolve(modInst);
+		if (record.promise !== load) return;
+		if (!request.moduleNames) {
+			record.instance = instance;
+			return;
 		}
 
-		// Set requires
-		modInst.setRequires(require.moduleNames);
-		modInst.setState('require');
-
-		// Check for circular dependencies
-		try {
-			this._checkCircularRef(modInst);
-		} catch (ex) {
-			modInst.setState('circularDependency', ex);
-			return Promise.resolve(modInst);
+		const dependencies = request.moduleNames.map(name => this._getRecord(name));
+		record.setRequires(dependencies);
+		const cycle = record.findCycle();
+		if (cycle) {
+			record.error = new CircularDependencyError(record.name, cycle);
+			return;
 		}
 
-		// Load required modules
-		return this._loadInstances(modInst.requires, modInst.name, result => {
-			if (result.errors) {
-				modInst.setState('blocked', result.errors);
-				// Clean up any implicitly loaded module
-				this._cleanImplicits(Object.keys(result.modules));
-			} else {
-				modInst.setState('ready');
-
-				try {
-					// Store error in a context that can be thrown later
-					require.callback(result.modules);
-				} catch (ex) {
-					// Defer throwing the exception
-					if (ex) {
-						setTimeout(() => { throw ex; });
-					}
-				}
+		return this._loadInstances(dependencies, cleanup, result => {
+			if (record.promise !== load || result.errors) {
+				if (record.promise === load) record.error = new BlockedError(record.name, result.errors);
+				for (const dependency of dependencies) cleanup.add(dependency);
+				return;
 			}
-			return modInst;
+
+			record.instance = instance;
+			try {
+				request.callback(result.modules);
+			} catch (err) {
+				// Report initialization errors outside the loader's promise chain.
+				if (err) setTimeout(() => { throw err; });
+			}
 		});
 	}
 
 	/**
-	 * Goes through a module instance's dependencies
-	 * and removes itself. If a dependency is loaded implicitly
-	 * and has no other dependants, it is disposed.
-	 * @param {Array.<string>} modNames Module names to clean.
+	 * Release implicit instances after their last active consumer disappears.
+	 * @param {Iterable.<ModuleInstance>} records Dependencies to check.
 	 * @private
 	 */
-	_cleanImplicits(modNames) {
-		for (let i = 0; i < modNames.length; i++) {
-			var modInst = this._module[modNames[i]];
-			this._cleanImplicit(modInst);
+	_cleanImplicits(records) {
+		for (const record of records) {
+			if (record.instance && !record.isNeeded()) {
+				this._disposeInstance(record);
+			}
 		}
 	}
 
 	/**
-	 * Checks if a module instance is implicit and disposes it
-	 * if it has no active dependants.
-	 * @param {ModuleInstance} modInst Module instance
+	 * Cancel a pending load or dispose a ready instance. An error blocks
+	 * consumers, while ordinary cleanup leaves the module available on demand.
+	 * @param {ModuleInstance} record Module being disposed.
+	 * @param {?Error} [error] Reason the module became unavailable.
 	 * @private
 	 */
-	_cleanImplicit(modInst) {
-		if (modInst.explicit) return;
-
-		let d = modInst.dependants;
-		for (let i = 0; i < d.length; i++) {
-			if (this._module[d[i]].isActive()) {
-				return;
-			}
-		}
-
-		this._disposeInstance(modInst, 'passive');
-	}
-
-	/**
-	 * Disposes a module instance and all of its dependencies
-	 * @param {ModuleInstance} modInst Module instance to dispose
-	 * @param {string} state State reason for disposal. Must be 'blocked', 'passive', or 'deactivated'.
-	 * @private
-	 */
-	_disposeInstance(modInst, state) {
-		// Do nothing with instance if deactivated
-		if (modInst.state === 'deactivated') return;
-
-		let instance = modInst.instance;
-
-		if (state === 'blocked') {
-			let blockedBy = {};
-			for (let i = 0; i < modInst.requires.length; i++) {
-				let depInst = this._module[modInst.requires[i]];
-				if (depInst.error) {
-					blockedBy[depInst.name] = depInst.error;
-				}
-			}
-
-			modInst.setState('blocked', blockedBy);
-		} else {
-			modInst.setState(state);
-		}
-
-		// Has the instance already been disposed?
+	_disposeInstance(record, error = null) {
+		const instance = record.instance;
+		record.instance = undefined;
+		record.promise = null;
+		record.error = error;
 		if (!instance) return;
 
-		// A passive module has no active dependants and is not a blocker.
-		if (state !== 'passive') {
-			for (const depName of modInst.dependants) {
-				this._disposeInstance(this._module[depName], 'blocked');
+		if (error) {
+			for (const dependant of record.dependants) {
+				if (dependant.instance || dependant.error instanceof BlockedError) {
+					const blockers = this._toLoadResults(dependant.requires).errors;
+					this._disposeInstance(dependant, new BlockedError(dependant.name, blockers));
+				}
 			}
 		}
 
-		// Dispose instance
-		if (instance.dispose) {
-			instance.dispose();
-		}
-
-		this._cleanImplicits(modInst.requires);
+		if (instance.dispose) instance.dispose();
+		this._cleanImplicits(record.requires);
 	}
-
 
 	/**
 	 * Checks if value is true. Returns true unless the value is any of the following:<br>
@@ -543,29 +451,6 @@ class App {
 	_getModuleParams(modName) {
 		// Query based params has priority over configuration provided on App creation
 		return Object.assign({}, this._moduleConfig[modName], this._query[modName]);
-	}
-
-	/**
-	 * Checks for circular references by traversing the require tree
-	 * for all modules in 'require' state.
-	 * @param {ModuleInstance} modInst Module instance to check
-	 * @param {Array.<string>} [chain] Require chain
-	 * @private
-	 */
-	_checkCircularRef(modInst, chain = []) {
-		let m, req = modInst.requires;
-		chain.push(modInst.name);
-
-		if (req.indexOf(chain[0]) > -1) {
-			throw chain;
-		}
-
-		for (let i = 0; i < req.length; i++) {
-			m = this._module[req[i]];
-			if (m && m.state === 'require') {
-				this._checkCircularRef(m, chain);
-			}
-		}
 	}
 }
 

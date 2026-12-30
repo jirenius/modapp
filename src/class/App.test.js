@@ -806,9 +806,10 @@ describe('App', () => {
 			});
 		});
 
-		it("cleans up an implicit dependency a reactivated consumer no longer requests", () => {
+		it("skips an implicit dependency a reactivated consumer no longer requests", t => {
 			let requires = [ 'base', 'helper' ];
-			const app = new App(null, { moduleClass: () => Promise.resolve(class {}) });
+			const helper = t.mock.fn(function() {});
+			const app = new App(null, { moduleClass: () => Promise.resolve(helper) });
 			return app.loadBundle({
 				base: class {},
 				consumer: function(app) {
@@ -822,6 +823,30 @@ describe('App', () => {
 			}).then(() => {
 				assert.ok(app.getModule('consumer'));
 				assert.strictEqual(app.getModule('helper'), undefined);
+				assert.strictEqual(helper.mock.callCount(), 1);
+			});
+		});
+
+		it("replaces previous dependency links when the constructor changes its requirements", () => {
+			const app = new App();
+			let dependency = 'first';
+			return app.loadBundle({
+				first: class {},
+				second: class {},
+				consumer: function(app) {
+					app.require(dependency, modules => { this.source = modules[dependency]; });
+				}
+			}).then(() => {
+				assert.strictEqual(app.getModule('consumer').source, app.getModule('first'));
+				app.deactivate('consumer');
+				dependency = 'second';
+				return app.activate('consumer');
+			}).then(consumer => {
+				assert.strictEqual(consumer.source, app.getModule('second'));
+				app.deactivate('first');
+				assert.strictEqual(app.getModule('consumer'), consumer);
+				app.deactivate('second');
+				assert.strictEqual(app.getModule('consumer'), undefined);
 			});
 		});
 
@@ -912,6 +937,56 @@ describe('App', () => {
 	});
 
 	describe('deactivate', () => {
+
+		it("ignores an older class lookup that finishes after reactivation", () => {
+			const lookups = [];
+			const app = new App(null, {
+				moduleClass: () => new Promise(resolve => lookups.push(resolve))
+			});
+			class Current {}
+			const first = app.loadModules([ 'example' ]);
+			app.deactivate('example');
+			const second = app.activate('example');
+			lookups[1](Current);
+			return second.then(instance => {
+				assert.ok(instance instanceof Current);
+				lookups[0](class Old {});
+				return first;
+			}).then(() => {
+				app.deactivate('example');
+				return app.activate('example');
+			}).then(instance => {
+				assert.ok(instance instanceof Current);
+				assert.strictEqual(lookups.length, 2);
+			});
+		});
+
+		it("discards a pending initialization if the consumer is deactivated", t => {
+			const init = t.mock.fn();
+			let resolveHelper;
+			const app = new App(null, {
+				moduleClass: () => new Promise(resolve => { resolveHelper = resolve; })
+			});
+			const loading = app.loadBundle({
+				consumer: function(app) {
+					app.require([ 'helper' ], init);
+				}
+			});
+
+			return Promise.resolve().then(() => {
+				app.deactivate('consumer');
+				resolveHelper(class {});
+				return loading;
+			}).then(result => {
+				assert.strictEqual(result.errors.consumer.name, 'DeactivatedError');
+				assert.strictEqual(init.mock.callCount(), 0);
+				assert.strictEqual(app.getModule('helper'), undefined);
+				return app.activate('consumer');
+			}).then(() => {
+				assert.strictEqual(init.mock.callCount(), 1);
+				assert.strictEqual(init.mock.calls[0].arguments[0].helper, app.getModule('helper'));
+			});
+		});
 
 		it("unloads dependant module on deactivation", () => {
 			let { app, createModule, verifyModules } = getContext();

@@ -1,95 +1,72 @@
-// Errors
-import BlockedError from '../error/BlockedError.js';
-import CircularDependencyError from '../error/CircularDependencyError.js';
-import UnavailableError from '../error/UnavailableError.js';
-import DeactivatedError from '../error/DeactivatedError.js';
-import UnknownError from '../error/UnknownError.js';
-
 /**
- * An app module instance
+ * The app keeps one record per name, even when its instance is disposed.
+ * Dependency links survive a blocked load so activation can find its consumers.
  * @private
  */
 class ModuleInstance {
 
+	/**
+	 * Create a record before the module class or its configuration is known.
+	 * @param {string} name Module name.
+	 */
 	constructor(name) {
 		this.name = name;
-		this.instance = null;
-		this.requires = [];
-		this.dependants = [];
-		this.explicit = false;
+		this.explicit = false; // Explicit loads survive the loss of their last consumer.
+		this.enabled = null; // Read the active option once, on the first load.
+
+		this.instance = undefined; // Published only when all requirements are ready.
+		this.promise = null; // Shared by callers while a load is in progress.
 		this.error = null;
 
-		this.setState('loading');
-	}
-
-	setRequires(moduleNames) {
-		this.requires = moduleNames;
-	}
-
-	addDependant(moduleName) {
-		if (this.dependants.indexOf(moduleName) === -1) {
-			this.dependants.push(moduleName);
-		}
-	}
-
-	setState(state, param) {
-		switch (state) {
-		// Initial loading. Promise has not yet resolved
-			case 'loading':
-				this.promise = null;
-				// Module is ready and this.instance is set
-			case 'ready':
-			case 'require':
-				this.error = null;
-				break;
-				// Module is deactivated
-			case 'deactivated':
-				this.error = new DeactivatedError(this.name);
-				break;
-				// Module is blocked one or more modules. Param is a blockedBy object
-			case 'blocked':
-				this.error = new BlockedError(this.name, param);
-				break;
-				// Module class is unavailable. Param is the error reason.
-			case 'unavailable':
-				this.error = new UnavailableError(this.name, param);
-				break;
-				// Module has a circular dependency
-			case 'circularDependency':
-				this.error = new CircularDependencyError(this.name, param);
-				break;
-				// Module couldn't load due to an error (most likely in module constructor). Param is the error.
-			case 'error':
-				this.error = new UnknownError(this.name, param);
-				break;
-				// Module is implicit without any dependants.
-			case 'passive':
-				this.error = null;
-				this.instance = null;
-				break;
-		}
-
-		if (this.error) {
-			this.instance = null;
-		}
-
-		this.state = state;
-		return this;
-	}
-
-	isActive() {
-		return this.state === 'loading' ||
-			this.state === 'require' ||
-			this.state === 'ready';
+		this.requires = [];
+		this.dependants = new Set();
 	}
 
 	/**
-	 * Sets module instance as explicitly loaded.<br>
-	 * This prevents the module from being unloaded
-	 * when it no longer has any dependants.
+	 * Replace both sides of the links declared by the previous constructor.
+	 * @param {Array.<ModuleInstance>} dependencies Direct requirements.
 	 */
-	setExplicit() {
-		this.explicit = true;
+	setRequires(dependencies) {
+		for (const dependency of this.requires) {
+			dependency.dependants.delete(this);
+		}
+		this.requires = dependencies;
+		for (const dependency of dependencies) {
+			dependency.dependants.add(this);
+		}
+	}
+
+	/**
+	 * A consumer waiting for its own dependencies still needs this module.
+	 * @returns {boolean} Whether the instance must be retained.
+	 */
+	isNeeded() {
+		if (this.explicit) return true;
+		for (const dependant of this.dependants) {
+			if (dependant.instance || dependant.promise) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Look for a path back to this module through pending loads. Only the
+	 * constructor closing a cycle needs to report it to break the wait.
+	 * @returns {?Array.<string>} Names in the cycle, or null.
+	 */
+	findCycle() {
+		const visited = new Set();
+		const visit = current => {
+			visited.add(current);
+			for (const dependency of current.requires) {
+				if (dependency === this) return [ current.name ];
+				if (dependency.promise && !visited.has(dependency)) {
+					const path = visit(dependency);
+					if (path) return [ current.name, ...path ];
+				}
+			}
+			return null;
+		};
+		return visit(this);
 	}
 }
 
