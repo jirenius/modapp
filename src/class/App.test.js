@@ -513,6 +513,50 @@ describe('App', () => {
 
 	describe('moduleClassCallback', () => {
 
+		it('resolves a mixed batch when a class lookup throws synchronously', () => {
+			const failure = new Error('Lookup failed');
+			class Available {}
+			const app = new App(null, {
+				moduleClass: name => {
+					if (name === 'missing') throw failure;
+					return Promise.resolve(Available);
+				}
+			});
+
+			return app.loadModules([ 'missing', 'available' ]).then(result => {
+				assert.strictEqual(result.errors.missing.name, 'UnavailableError');
+				assert.strictEqual(result.errors.missing.internalError, failure);
+				assert.ok(result.modules.available instanceof Available);
+			});
+		});
+
+		for (const [ description, reason ] of [
+			[ 'undefined', undefined ],
+			[ 'null', null ],
+			[ 'an object without a string representation', Object.create(null) ]
+		]) {
+			it(`resolves with an unavailable module when a lookup rejects with ${description}`, () => {
+				const app = new App(null, { moduleClass: () => Promise.reject(reason) });
+				return app.loadModules([ 'missing' ]).then(result => {
+					assert.strictEqual(result.errors.missing.name, 'UnavailableError');
+					assert.strictEqual(result.errors.missing.internalError, reason);
+					assert.match(result.errors.missing.message, /missing/);
+				});
+			});
+		}
+
+		it('reports a failed implicit lookup as a blocker of its consumer', () => {
+			const app = new App(null, { moduleClass: () => { throw new Error('Lookup failed'); } });
+			return app.loadBundle({
+				consumer: function(app) {
+					app.require('missing', () => {});
+				}
+			}).then(result => {
+				assert.strictEqual(result.errors.consumer.name, 'BlockedError');
+				assert.strictEqual(result.errors.consumer.blockedBy.missing.name, 'UnavailableError');
+			});
+		});
+
 		it("loads implicit module", () => {
 			let { app, setModuleClasses, createModule, verifyModules } = getContext();
 			setModuleClasses([

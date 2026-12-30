@@ -346,7 +346,11 @@ class App {
 			return Promise.resolve(this._moduleClass[modName]);
 		}
 		if (this._moduleClassCallback) {
-			return this._moduleClassCallback(modName);
+			try {
+				return Promise.resolve(this._moduleClassCallback(modName));
+			} catch (err) {
+				return Promise.reject(err);
+			}
 		}
 		return Promise.reject(new Error("No module class callback available."));
 	}
