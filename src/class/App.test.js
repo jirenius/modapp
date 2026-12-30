@@ -1,3 +1,5 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import App from './App.js';
 
 describe('App', () => {
@@ -90,13 +92,13 @@ describe('App', () => {
 				this.disposeCallCount = 0;
 				this.initCallCount = 0;
 
-				this.dispose = jest.fn(() => {
+				this.dispose = () => {
 					this.disposeCalled = true;
 					this.state = 'disposed';
 					this.disposeCallCount++;
-				});
+				};
 
-				this.init = jest.fn(module => {
+				this.init = module => {
 					this.state = 'active';
 					this.module = module;
 
@@ -106,7 +108,7 @@ describe('App', () => {
 					if (initEx) {
 						throw initEx;
 					}
-				});
+				};
 
 				if (constructorEx) {
 					throw constructorEx;
@@ -129,29 +131,29 @@ describe('App', () => {
 
 				if (m && m.state === 'active') {
 					// Expect the active module to actually be active.
-					expect(active).toContain(k);
+					assert.ok(active.includes(k));
 					activeCount++;
 				}
 			}
 			// Expect number of active modules to equal the ones sent to the module.
-			expect(active.length).toBe(activeCount);
+			assert.strictEqual(active.length, activeCount);
 
 			for (let inst of insts) {
 				if (inst.state === 'created') continue;
 				if (inst.state === 'disposed') {
 					// Expect module only to have been disposed once
-					expect(inst.disposeCallCount).toBe(1);
+					assert.strictEqual(inst.disposeCallCount, 1);
 				}
 
 				if (inst.require) {
 					// Expect init method to only have been called once
-					expect(inst.initCallCount).toBe(1);
+					assert.strictEqual(inst.initCallCount, 1);
 					// Expect the number of modules equal the number of modules that was required.
-					expect(Object.keys(inst.module)).toHaveLength(inst.require.length);
+					assert.strictEqual(Object.keys(inst.module).length, inst.require.length);
 					// Expect the modules provided to the init method to equal the ones required.
 					for (let r of inst.require) {
-						expect(inst.module).toHaveProperty(r);
-						expect(inst.module[r].name).toBe(r);
+						assert.ok(Object.hasOwn(inst.module, r));
+						assert.strictEqual(inst.module[r].name, r);
 					}
 				}
 			}
@@ -192,8 +194,8 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a')
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.a.name).toBe('a');
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(result.modules.a.name, 'a');
 			});
 		});
 
@@ -204,10 +206,10 @@ describe('App', () => {
 				b: createModule('b'),
 				c: createModule('c')
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.a.name).toBe('a');
-				expect(result.modules.b.name).toBe('b');
-				expect(result.modules.c.name).toBe('c');
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(result.modules.a.name, 'a');
+				assert.strictEqual(result.modules.b.name, 'b');
+				assert.strictEqual(result.modules.c.name, 'c');
 
 				verifyModules([ 'a', 'b', 'c' ]);
 			});
@@ -220,10 +222,10 @@ describe('App', () => {
 				b: createModule('b', [ 'a' ]),
 				c: createModule('c', [ 'b' ])
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.a.name).toBe('a');
-				expect(result.modules.b.name).toBe('b');
-				expect(result.modules.c.name).toBe('c');
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(result.modules.a.name, 'a');
+				assert.strictEqual(result.modules.b.name, 'b');
+				assert.strictEqual(result.modules.c.name, 'c');
 				verifyModules([ 'a', 'b', 'c' ]);
 			});
 		});
@@ -233,8 +235,8 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a', [])
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.a.module).toEqual({});
+				assert.strictEqual(result.errors, null);
+				assert.deepStrictEqual(result.modules.a.module, {});
 			});
 		});
 
@@ -245,10 +247,10 @@ describe('App', () => {
 				b: createModule('b', [ 'c' ]),
 				c: createModule('c')
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.c.name).toBe('c');
-				expect(result.modules.b.name).toBe('b');
-				expect(result.modules.a.name).toBe('a');
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(result.modules.c.name, 'c');
+				assert.strictEqual(result.modules.b.name, 'b');
+				assert.strictEqual(result.modules.a.name, 'a');
 				verifyModules([ 'a', 'b', 'c' ]);
 			});
 		});
@@ -261,11 +263,11 @@ describe('App', () => {
 				c: createModule('c', [ 'a' ]),
 				d: createModule('d', [ 'b', 'c' ])
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.a.name).toBe('a');
-				expect(result.modules.b.name).toBe('b');
-				expect(result.modules.c.name).toBe('c');
-				expect(result.modules.d.name).toBe('d');
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(result.modules.a.name, 'a');
+				assert.strictEqual(result.modules.b.name, 'b');
+				assert.strictEqual(result.modules.c.name, 'c');
+				assert.strictEqual(result.modules.d.name, 'd');
 				verifyModules([ 'a', 'b', 'c', 'd' ]);
 			});
 		});
@@ -281,13 +283,13 @@ describe('App', () => {
 				inactiveStringNO: createModule('inactiveStringNO'),
 				b: createModule('b')
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
-				expect(Object.keys(result.errors)).toHaveLength(5);
-				expect(result.errors.inactive.name).toBe('DeactivatedError');
-				expect(result.errors.inactive0.name).toBe('DeactivatedError');
-				expect(result.errors.inactiveString0.name).toBe('DeactivatedError');
-				expect(result.errors.inactiveStringFalse.name).toBe('DeactivatedError');
-				expect(result.errors.inactiveStringNO.name).toBe('DeactivatedError');
+				assert.notStrictEqual(result.errors, null);
+				assert.strictEqual(Object.keys(result.errors).length, 5);
+				assert.strictEqual(result.errors.inactive.name, 'DeactivatedError');
+				assert.strictEqual(result.errors.inactive0.name, 'DeactivatedError');
+				assert.strictEqual(result.errors.inactiveString0.name, 'DeactivatedError');
+				assert.strictEqual(result.errors.inactiveStringFalse.name, 'DeactivatedError');
+				assert.strictEqual(result.errors.inactiveStringNO.name, 'DeactivatedError');
 				verifyModules([ 'active', 'b' ]);
 			});
 		});
@@ -299,22 +301,22 @@ describe('App', () => {
 				b: createModule('b', null, "Constructor throw"),
 				c: createModule('c')
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
-				expect(Object.keys(result.errors)).toHaveLength(2);
-				expect(result.errors.a.name).toBe('UnknownError');
-				expect(result.errors.b.name).toBe('UnknownError');
+				assert.notStrictEqual(result.errors, null);
+				assert.strictEqual(Object.keys(result.errors).length, 2);
+				assert.strictEqual(result.errors.a.name, 'UnknownError');
+				assert.strictEqual(result.errors.b.name, 'UnknownError');
 				verifyModules([ 'c' ]);
 			});
 		});
 
-		/* Disabled as it throwing within a jest mock function seems to cause issuse. */
+		// Disabled because App rethrows the callback error on a later timer.
 		// it("loads loads modules that throws an exception in the require callback, deferring the exception", () => {
 		// 	let { app, createModule, verifyModules } = getContext();
 		// 	return app.loadBundle({
 		// 		a: createModule('a'),
 		// 		b: createModule('b', [ 'a' ], null, new Error("Init error"))
 		// 	}).then(result => {
-		// 		expect(result.errors).toBe(null);
+		// 		assert.strictEqual(result.errors, null);
 		// 		verifyModules([ 'a', 'b' ]);
 		// 	});
 		// });
@@ -325,12 +327,12 @@ describe('App', () => {
 				inactive: createModule('inactive'),
 				b: createModule('b', [ 'inactive' ])
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
-				expect(Object.keys(result.errors)).toHaveLength(2);
-				expect(result.errors.inactive.name).toBe('DeactivatedError');
-				expect(result.errors.b.name).toBe('BlockedError');
-				expect(Object.keys(result.errors.b.blockedBy)).toHaveLength(1);
-				expect(result.errors.b.blockedBy).toHaveProperty('inactive');
+				assert.notStrictEqual(result.errors, null);
+				assert.strictEqual(Object.keys(result.errors).length, 2);
+				assert.strictEqual(result.errors.inactive.name, 'DeactivatedError');
+				assert.strictEqual(result.errors.b.name, 'BlockedError');
+				assert.strictEqual(Object.keys(result.errors.b.blockedBy).length, 1);
+				assert.ok(Object.hasOwn(result.errors.b.blockedBy, 'inactive'));
 				verifyModules([]);
 			});
 		});
@@ -343,11 +345,11 @@ describe('App', () => {
 				c: createModule('c', [ 'inactive' ]),
 				d: createModule('d', [ 'b', 'c' ])
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
-				expect(Object.keys(result.errors)).toHaveLength(4);
-				expect(Object.keys(result.errors.d.blockedBy)).toHaveLength(2);
-				expect(result.errors.d.blockedBy).toHaveProperty('b');
-				expect(result.errors.d.blockedBy).toHaveProperty('c');
+				assert.notStrictEqual(result.errors, null);
+				assert.strictEqual(Object.keys(result.errors).length, 4);
+				assert.strictEqual(Object.keys(result.errors.d.blockedBy).length, 2);
+				assert.ok(Object.hasOwn(result.errors.d.blockedBy, 'b'));
+				assert.ok(Object.hasOwn(result.errors.d.blockedBy, 'c'));
 				verifyModules([]);
 			});
 		});
@@ -359,7 +361,7 @@ describe('App', () => {
 				cb: createModule('cb', [ 'ca' ]),
 				cc: createModule('cc', [ 'cb' ])
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
+				assert.notStrictEqual(result.errors, null);
 				verifyModules([]);
 			});
 		});
@@ -377,8 +379,8 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a', [ 'b' ])
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.a.name).toBe('a');
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(result.modules.a.name, 'a');
 
 				verifyModules([ 'a', 'b' ]);
 			});
@@ -394,8 +396,8 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a', [ 'b' ])
 			}).then(result => {
-				expect(result.errors).toBe(null);
-				expect(result.modules.a.name).toBe('a');
+				assert.strictEqual(result.errors, null);
+				assert.strictEqual(result.modules.a.name, 'a');
 
 				verifyModules([ 'a', 'b', 'c' ]);
 			});
@@ -410,10 +412,10 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a', [ 'b' ])
 			}).then(result => {
-				expect(Object.keys(result.errors)).toHaveLength(1);
-				expect(result.errors.a.name).toBe('BlockedError');
-				expect(result.errors.a.blockedBy).toHaveProperty('b');
-				expect(result.errors.a.blockedBy.b.name).toBe('UnavailableError');
+				assert.strictEqual(Object.keys(result.errors).length, 1);
+				assert.strictEqual(result.errors.a.name, 'BlockedError');
+				assert.ok(Object.hasOwn(result.errors.a.blockedBy, 'b'));
+				assert.strictEqual(result.errors.a.blockedBy.b.name, 'UnavailableError');
 
 				verifyModules([]);
 			});
@@ -429,12 +431,12 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a', [ 'b', 'c' ])
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
-				expect(Object.keys(result.errors)).toHaveLength(1);
-				expect(result.errors.a.name).toBe('BlockedError');
-				expect(Object.keys(result.errors.a.blockedBy)).toHaveLength(1);
-				expect(result.errors.a.blockedBy).toHaveProperty('c');
-				expect(result.errors.a.blockedBy.c.name).toBe('UnavailableError');
+				assert.notStrictEqual(result.errors, null);
+				assert.strictEqual(Object.keys(result.errors).length, 1);
+				assert.strictEqual(result.errors.a.name, 'BlockedError');
+				assert.strictEqual(Object.keys(result.errors.a.blockedBy).length, 1);
+				assert.ok(Object.hasOwn(result.errors.a.blockedBy, 'c'));
+				assert.strictEqual(result.errors.a.blockedBy.c.name, 'UnavailableError');
 				verifyModules([]);
 			});
 		});
@@ -449,9 +451,9 @@ describe('App', () => {
 				a: createModule('a', [ 'b', 'c' ]),
 				b: createModule('b')
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
-				expect(Object.keys(result.errors)).toHaveLength(1);
-				expect(result.errors.a.name).toBe('BlockedError');
+				assert.notStrictEqual(result.errors, null);
+				assert.strictEqual(Object.keys(result.errors).length, 1);
+				assert.strictEqual(result.errors.a.name, 'BlockedError');
 				verifyModules([ 'b' ]);
 			});
 		});
@@ -467,7 +469,7 @@ describe('App', () => {
 				a: createModule('a', [ 'c' ]),
 				b: createModule('b', [ 'd' ])
 			}).then(result => {
-				expect(result.errors).toBe(null);
+				assert.strictEqual(result.errors, null);
 				verifyModules([ 'a', 'b', 'c', 'd' ]);
 			});
 		});
@@ -482,7 +484,7 @@ describe('App', () => {
 				ca: createModule('ca', [ 'cb' ]),
 				cb: createModule('cb', [ 'cc' ])
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
+				assert.notStrictEqual(result.errors, null);
 				verifyModules([]);
 			});
 		});
@@ -496,7 +498,7 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a', [ 'b' ])
 			}).then(result => {
-				expect(result.errors).toBe(null);
+				assert.strictEqual(result.errors, null);
 				verifyModules([ 'a', 'b' ]);
 			});
 		});
@@ -519,8 +521,8 @@ describe('App', () => {
 
 			return Promise.all(promises)
 				.then((result) => {
-					expect(result[0].errors).toBe(null);
-					expect(result[1].errors).toBe(null);
+					assert.strictEqual(result[0].errors, null);
+					assert.strictEqual(result[1].errors, null);
 					verifyModules([ 'a', 'b', 'c' ]);
 				});
 		});
@@ -542,13 +544,13 @@ describe('App', () => {
 
 			resolveModuleClass('c');
 			return promises[1].then((result) => {
-				expect(result.errors).toBe(null);
+				assert.strictEqual(result.errors, null);
 				verifyModules([ 'b', 'c' ]);
 
 				resolveModuleClass('d');
 				return promises[0];
 			}).then((result) => {
-				expect(result.errors).toBe(null);
+				assert.strictEqual(result.errors, null);
 				verifyModules([ 'a', 'b', 'c', 'd' ]);
 			});
 		});
@@ -572,13 +574,13 @@ describe('App', () => {
 			resolveModuleClass('c');
 			resolveModuleClass('d');
 			return promises[0].then(result => {
-				expect(result.errors).not.toBe(null);
+				assert.notStrictEqual(result.errors, null);
 				verifyModules([ 'c' ]);
 
 				resolveModuleClass('e');
 				return promises[1];
 			}).then(result => {
-				expect(result.errors).toBe(null);
+				assert.strictEqual(result.errors, null);
 				verifyModules([ 'b', 'c', 'e' ]);
 			});
 		});
@@ -593,14 +595,14 @@ describe('App', () => {
 			return app.loadBundle({
 				a: createModule('a', [ 'c', 'd' ])
 			}).then(result => {
-				expect(result.errors).not.toBe(null);
+				assert.notStrictEqual(result.errors, null);
 				verifyModules([]);
 
 				return app.loadBundle({
 					b: createModule('b', [ 'c' ])
 				});
 			}).then(result => {
-				expect(result.errors).toBe(null);
+				assert.strictEqual(result.errors, null);
 				verifyModules([ 'b', 'c' ]);
 			});
 		});
@@ -609,14 +611,14 @@ describe('App', () => {
 
 	describe('require', () => {
 
-		it("throws an error when called directly", () => {
+		it("throws an error when called directly", t => {
 			let { app, setModuleClasses, createModule } = getContext();
 			setModuleClasses([
 				{ name: 'a', class: createModule('a') }
 			]);
-			let spy = jest.fn();
-			expect(() => app.require([ 'a' ], spy)).toThrow();
-			expect(spy).not.toHaveBeenCalled();
+			const spy = t.mock.fn();
+			assert.throws(() => app.require([ 'a' ], spy));
+			assert.strictEqual(spy.mock.callCount(), 0);
 		});
 
 	});
@@ -629,7 +631,7 @@ describe('App', () => {
 				inactive: createModule('inactive')
 			}).then(result => app.activate('inactive')
 				.then(module => {
-					expect(module.name).toBe('inactive');
+					assert.strictEqual(module.name, 'inactive');
 					verifyModules([ 'inactive' ]);
 				})
 			);
@@ -643,7 +645,7 @@ describe('App', () => {
 				c: createModule('c', [ 'b' ])
 			}).then(result => app.activate('inactive')
 				.then(module => {
-					expect(module.name).toBe('inactive');
+					assert.strictEqual(module.name, 'inactive');
 					verifyModules([ 'inactive', 'b', 'c' ]);
 				})
 			);
@@ -701,9 +703,9 @@ describe('App', () => {
 				b: createModule('b', [ 'a' ])
 			}).then(result => {
 				app.deactivate('b');
-				app.activate('b').then(result => {
+				return app.activate('b').then(result => {
 					app.deactivate('a');
-					app.activate('a').then(result => {
+					return app.activate('a').then(result => {
 						verifyModules([ 'a', 'b' ]);
 					});
 				});

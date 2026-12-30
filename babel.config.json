@@ -1,10 +1,6 @@
 {
+    "only": ["./src"],
     "env": {
-        "test": {
-            "presets": [
-                ["@babel/env"]
-            ]
-        },
         "commonjs": {
             "presets": [
                 ["@babel/env", {
