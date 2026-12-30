@@ -157,48 +157,42 @@ class App {
 			throw new Error(`Module ${moduleName} is not deactivated.`);
 		}
 
-		return this._reloadInstance(modInst);
+		return this._startLoad(modInst).then(() => {
+			if (modInst.error) {
+				throw modInst.error;
+			}
+
+			return this._reloadDependants(modInst).then(() => modInst.instance);
+		});
 	}
 
 	/**
-	 * Reloads an instance and any module blocked by it.
-	 * @param {ModuleInstance} modInst Module instance
-	 * @returns {Promise.<AppModule, Error>} Promise of the app module.
+	 * Reloads the modules affected by an activation as a single batch.
+	 * @param {ModuleInstance} modInst Reactivated module
+	 * @returns {Promise.<Array.<ModuleInstance>>} Promise of the reloaded dependants.
 	 * @private
 	 */
-	_reloadInstance(modInst) {
-		if (modInst.state == 'ready') {
-			return Promise.resolve(modInst.instance);
+	_reloadDependants(modInst) {
+		const affected = new Set([ modInst ]);
+		for (const parent of affected) {
+			for (const name of parent.dependants) {
+				const dependant = this._module[name];
+				if (dependant.state === 'blocked' || dependant.state === 'passive') {
+					affected.add(dependant);
+				}
+			}
 		}
 
-		return this._getModuleClass(modInst.name)
-			.catch(err => {
-				modInst.setState('unavailable', err);
-				return Promise.reject(modInst.error);
-			})
-			.then(modClass => {
-				let params = this._getModuleParams(modInst.name);
-				return this._createInstance(modInst, modClass, params, []);
-			})
-			.then(modInst => {
-				if (modInst.error) {
-					return Promise.reject(modInst.error);
-				}
-
-				// Take the blocked dependants and try to reload them
-				let deps = modInst.dependants;
-				let promises = [];
-				modInst.dependants = [];
-				for (var i = 0; i < deps.length; i++) {
-					promises.push(this._reloadInstance(this._module[deps[i]]));
-				}
-
-				// Wait with resolving until all dependants have loaded.
-				// Why? To allow proper testing that dependants did load.
-				return Promise.all(promises)
-					.then(() => modInst.instance)
-					.catch(() => modInst.instance);
-			});
+		// Publish each creation promise before constructors can require one another.
+		const promises = [];
+		for (const current of affected) {
+			// Reloaded modules will register their dependencies again in require().
+			current.dependants = current.dependants.filter(name => !affected.has(this._module[name]));
+			if (current !== modInst) {
+				promises.push(this._startLoad(current));
+			}
+		}
+		return Promise.all(promises);
 	}
 
 	// eslint-disable-next-line valid-jsdoc
@@ -273,16 +267,9 @@ class App {
 	 * @private
 	 */
 	_loadInstance(modName, loadedBy) {
-		let checkActiveFlag = true;
-
-		// Check if module is loading
 		let modInst = this._module[modName];
-		if (modInst) {
-			if (modInst.state === 'passive') {
-				modInst.setState('loading');
-				checkActiveFlag = false;
-			}
-		} else {
+		const checkActiveFlag = !modInst;
+		if (!modInst) {
 			modInst = new ModuleInstance(modName);
 			this._module[modName] = modInst;
 		}
@@ -293,24 +280,36 @@ class App {
 			modInst.setExplicit();
 		}
 
-		if (!modInst.promise) {
-			modInst.promise = this._getModuleClass(modName)
-				.then(modClass => {
-					let params = this._getModuleParams(modInst.name);
-
-					// Check if module defaults to being deactivated
-					if (checkActiveFlag && !this._isTrue(params.active)) {
-						modInst.setState('deactivated');
-						return modInst;
-					}
-
-					return this._createInstance(modInst, modClass, params);
-				})
-				.catch(err => {
-					modInst.setState('unavailable', err);
-					return modInst;
-				});
+		if (modInst.promise && modInst.state !== 'passive') {
+			return modInst.promise;
 		}
+
+		return this._startLoad(modInst, checkActiveFlag);
+	}
+
+	/**
+	 * Starts a load shared by explicit requests, implicit dependencies and reactivation.
+	 * @param {ModuleInstance} modInst Module to load
+	 * @param {boolean} [checkActiveFlag] Check the initial configuration on first load.
+	 * @returns {Promise.<ModuleInstance>} Promise of the module instance.
+	 * @private
+	 */
+	_startLoad(modInst, checkActiveFlag = false) {
+		modInst.setState('loading');
+		modInst.promise = this._getModuleClass(modInst.name)
+			.then(modClass => {
+				const params = this._getModuleParams(modInst.name);
+				if (checkActiveFlag && !this._isTrue(params.active)) {
+					modInst.setState('deactivated');
+					return modInst;
+				}
+
+				return this._createInstance(modInst, modClass, params);
+			})
+			.catch(err => {
+				modInst.setState('unavailable', err);
+				return modInst;
+			});
 
 		return modInst.promise;
 	}

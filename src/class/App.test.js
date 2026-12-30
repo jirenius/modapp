@@ -655,6 +655,111 @@ describe('App', () => {
 
 	describe('activate', () => {
 
+		for (const longerBranch of [ false, true ]) {
+			it(`reloads a shared dependant once per activation with ${longerBranch ? 'unequal' : 'equal'} branch lengths`, t => {
+				const { app, createModule } = getContext();
+				const init = t.mock.fn();
+				const shared = t.mock.fn(function(app) {
+					app.require([ 'left', 'right' ], init);
+				});
+				const bundle = {
+					base: createModule('base'),
+					left: createModule('left', [ 'base' ]),
+					right: createModule('right', [ longerBranch ? 'second' : 'base' ]),
+					shared
+				};
+				if (longerBranch) {
+					bundle.first = createModule('first', [ 'base' ]);
+					bundle.second = createModule('second', [ 'first' ]);
+				}
+
+				const reactivate = count => {
+					app.deactivate('base');
+					assert.strictEqual(app.getModule('shared'), undefined);
+					return app.activate('base').then(() => {
+						assert.strictEqual(shared.mock.callCount(), count);
+						assert.strictEqual(init.mock.callCount(), count);
+						assert.strictEqual(app.getModule('shared'), shared.mock.calls[count - 1].this);
+						const deps = init.mock.calls[count - 1].arguments[0];
+						assert.strictEqual(deps.left, app.getModule('left'));
+						assert.strictEqual(deps.right, app.getModule('right'));
+					});
+				};
+
+				return app.loadBundle(bundle)
+					.then(() => reactivate(2))
+					.then(() => reactivate(3));
+			});
+		}
+
+		it("shares implicit instances between dependency loading and reactivation", t => {
+			const registrations = new Set();
+			const tracked = requires => t.mock.fn(function(app) {
+				app.require(requires, modules => {
+					this.modules = modules;
+					registrations.add(this);
+				});
+				this.dispose = () => registrations.delete(this);
+			});
+			const implicit = {
+				right: tracked([ 'base' ]),
+				shared: tracked([ 'left', 'right' ])
+			};
+			const consumer = tracked([ 'right', 'shared' ]);
+			const app = new App(null, { moduleClass: name => Promise.resolve(implicit[name]) });
+
+			return app.loadBundle({
+				base: class {},
+				left: tracked([ 'base' ]),
+				consumer
+			}).then(() => {
+				assert.strictEqual(registrations.size, 4);
+				app.deactivate('base');
+				assert.strictEqual(registrations.size, 0);
+				return app.activate('base');
+			}).then(() => {
+				assert.strictEqual(implicit.shared.mock.callCount(), 2);
+				assert.strictEqual(consumer.mock.callCount(), 2);
+				assert.strictEqual(registrations.size, 4);
+				const modules = app.getModule('consumer').modules;
+				assert.strictEqual(modules.shared, app.getModule('shared'));
+				assert.strictEqual(modules.right, app.getModule('right'));
+				assert.strictEqual(modules.shared.modules.right, modules.right);
+				app.deactivate('base');
+				assert.strictEqual(registrations.size, 0);
+				return app.activate('base');
+			}).then(() => {
+				app.deactivate('consumer');
+				assert.strictEqual(app.getModule('shared'), undefined);
+				assert.strictEqual(app.getModule('right'), undefined);
+				assert.deepStrictEqual(registrations, new Set([ app.getModule('left') ]));
+			});
+		});
+
+		it("reports only the remaining blockers after partial reactivation", () => {
+			const app = new App({ a: { active: false }, b: { active: false }});
+			const requires = names => class {
+				constructor(app) {
+					app.require(names, () => {});
+				}
+			};
+			return app.loadBundle({
+				a: class {},
+				b: class {},
+				c: requires([ 'b' ]),
+				d: requires([ 'a', 'c' ])
+			}).then(result => {
+				assert.deepStrictEqual(Object.keys(result.errors.d.blockedBy), [ 'a', 'c' ]);
+				return app.activate('a');
+			}).then(() => app.loadModules([ 'd' ]))
+				.then(result => {
+					assert.deepStrictEqual(Object.keys(result.errors.d.blockedBy), [ 'c' ]);
+					return app.activate('b');
+				}).then(() => {
+					assert.ok(app.getModule('d'));
+				});
+		});
+
 		it("reactivates deactivated module", () => {
 			let { app, createModule, verifyModules } = getContext();
 			return app.loadBundle({
