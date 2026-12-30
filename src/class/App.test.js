@@ -11,11 +11,19 @@ describe('App', () => {
 		let modClass;
 		let modClassQueue;
 		let modClassPos;
-		let resolveExplicitly = true;
+		let autoResolve = true;
 
-		const setModuleClasses = function(arr, resolveExpl = true) {
+		const setModuleClasses = function(arr, resolveAutomatically = true) {
 			modClass = arr;
-			resolveExplicitly = resolveExpl;
+			autoResolve = resolveAutomatically;
+		};
+
+		const settleModuleClass = function(request, entry) {
+			if (entry && entry.class) {
+				request.resolve(entry.class);
+			} else {
+				request.reject(new Error('404 Module not found'));
+			}
 		};
 
 		let resolveModuleClasses;
@@ -32,11 +40,7 @@ describe('App', () => {
 								modClassPos++;
 							}
 
-							if (mc.class) {
-								mcq.resolve(mc.class);
-							} else {
-								mcq.reject(new Error('404 Module not found'));
-							}
+							settleModuleClass(mcq, mc);
 							resolveModuleClasses();
 						}, 0);
 						return;
@@ -47,24 +51,16 @@ describe('App', () => {
 
 		// Resolves a single module class by name
 		const resolveModuleClass = function(name) {
-			for (var j = 0; j < modClassQueue.length; j++) {
-				var mcq = modClassQueue[j];
-				if (mcq.name === name) {
-					modClassQueue.splice(j, 1);
-
-					if (mc.class) {
-						mcq.resolve(mc.class);
-					} else {
-						mcq.reject(new Error('404 Module not found'));
-					}
-				}
-			}
+			const index = modClassQueue.findIndex(request => request.name === name);
+			assert.ok(index !== -1, `No pending module class lookup for ${name}`);
+			const [ request ] = modClassQueue.splice(index, 1);
+			settleModuleClass(request, modClass.find(entry => entry.name === name));
 		};
 
 		const getModuleClass = function(name) {
 			return new Promise((resolve, reject) => {
 				modClassQueue.push({ name, resolve, reject });
-				if (resolveExplicitly) {
+				if (autoResolve) {
 					resolveModuleClasses();
 				}
 			});
@@ -694,7 +690,7 @@ describe('App', () => {
 			let { app, setModuleClasses, createModule, verifyModules, resolveModuleClass } = getContext();
 			setModuleClasses([
 				{ name: 'c', class: createModule('c') }
-			], true);
+			], false);
 
 			let promises = [];
 			promises.push(app.loadBundle({
@@ -704,14 +700,14 @@ describe('App', () => {
 				b: createModule('b', [ 'a' ])
 			}));
 
-			resolveModuleClass('c');
-
-			return Promise.all(promises)
-				.then((result) => {
-					assert.strictEqual(result[0].errors, null);
-					assert.strictEqual(result[1].errors, null);
-					verifyModules([ 'a', 'b', 'c' ]);
-				});
+			return Promise.resolve().then(() => {
+				resolveModuleClass('c');
+				return Promise.all(promises);
+			}).then(result => {
+				assert.strictEqual(result[0].errors, null);
+				assert.strictEqual(result[1].errors, null);
+				verifyModules([ 'a', 'b', 'c' ]);
+			});
 		});
 
 		it("loads two bundles with shared implicit dependencies in the order they resolve", () => {
@@ -719,7 +715,7 @@ describe('App', () => {
 			setModuleClasses([
 				{ name: 'c', class: createModule('c') },
 				{ name: 'd', class: createModule('d') }
-			], true);
+			], false);
 
 			let promises = [];
 			promises.push(app.loadBundle({
@@ -729,8 +725,10 @@ describe('App', () => {
 				b: createModule('b', [ 'c' ])
 			}));
 
-			resolveModuleClass('c');
-			return promises[1].then((result) => {
+			return Promise.resolve().then(() => {
+				resolveModuleClass('c');
+				return promises[1];
+			}).then((result) => {
 				assert.strictEqual(result.errors, null);
 				verifyModules([ 'b', 'c' ]);
 
@@ -748,7 +746,7 @@ describe('App', () => {
 				{ name: 'c', class: createModule('c') },
 				{ name: 'd', class: null },
 				{ name: 'e', class: createModule('e') },
-			], true);
+			], false);
 
 			let promises = [];
 			promises.push(app.loadBundle({
@@ -758,10 +756,12 @@ describe('App', () => {
 				b: createModule('b', [ 'c', 'e' ])
 			}));
 
-			resolveModuleClass('c');
-			resolveModuleClass('d');
-			return promises[0].then(result => {
-				assert.notStrictEqual(result.errors, null);
+			return Promise.resolve().then(() => {
+				resolveModuleClass('c');
+				resolveModuleClass('d');
+				return promises[0];
+			}).then(result => {
+				assert.strictEqual(result.errors.a.blockedBy.d.name, 'UnavailableError');
 				verifyModules([ 'c' ]);
 
 				resolveModuleClass('e');
