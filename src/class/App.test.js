@@ -736,6 +736,129 @@ describe('App', () => {
 			});
 		});
 
+		it("waits for the current dependency instance when activations overlap", t => {
+			const app = new App({ a: { active: false }, b: { active: false }});
+			const init = t.mock.fn();
+			return app.loadBundle({
+				a: class {},
+				b: class {},
+				c: function(app) {
+					app.require([ 'b' ], () => { this.ready = true; });
+				},
+				d: function(app) {
+					app.require([ 'a', 'c' ], ({ c }) => init(c, c && c.ready));
+				}
+			}).then(() => {
+				const first = app.activate('a');
+				// Let d request the old, blocked c just before b starts reloading c.
+				const second = Promise.resolve().then(() => {}).then(() => app.activate('b'));
+				return Promise.all([ first, second ]);
+			}).then(() => {
+				assert.strictEqual(init.mock.callCount(), 1);
+				assert.strictEqual(init.mock.calls[0].arguments[0], app.getModule('c'));
+				assert.strictEqual(init.mock.calls[0].arguments[1], true);
+			});
+		});
+
+		it("reaches blocked consumers through a helper another activation is loading", t => {
+			const { createModule } = getContext();
+			const helper = t.mock.fn(createModule('helper', [ 'b' ]));
+			const app = new App(null, { moduleClass: () => Promise.resolve(helper) });
+			return app.loadBundle({
+				a: createModule('a'),
+				b: createModule('b', [ 'a' ]),
+				c: createModule('c', [ 'helper' ]),
+				d: createModule('d', [ 'a', 'helper' ])
+			}).then(() => {
+				app.deactivate('a');
+				app.deactivate('b');
+				return Promise.all([ app.activate('a'), app.activate('b') ]);
+			}).then(() => {
+				assert.strictEqual(helper.mock.callCount(), 2);
+				assert.ok(app.getModule('helper'));
+				assert.strictEqual(app.getModule('c').module.helper, app.getModule('helper'));
+				assert.strictEqual(app.getModule('d').module.helper, app.getModule('helper'));
+			});
+		});
+
+		it("leaves a deactivated consumer and its unused implicit dependency unloaded", t => {
+			const helper = t.mock.fn(function(app) {
+				app.require([ 'base' ], () => {});
+			});
+			const app = new App(null, { moduleClass: () => Promise.resolve(helper) });
+			const consumer = t.mock.fn(function(app) {
+				app.require([ 'helper' ], modules => { this.helper = modules.helper; });
+			});
+			return app.loadBundle({ base: class {}, consumer }).then(() => {
+				app.deactivate('base');
+				app.deactivate('consumer');
+				return app.activate('base');
+			}).then(() => {
+				assert.strictEqual(app.getModule('consumer'), undefined);
+				assert.strictEqual(app.getModule('helper'), undefined);
+				assert.strictEqual(consumer.mock.callCount(), 1);
+				assert.strictEqual(helper.mock.callCount(), 1);
+				return app.activate('consumer');
+			}).then(instance => {
+				assert.ok(instance.helper);
+				assert.strictEqual(instance.helper, app.getModule('helper'));
+				assert.strictEqual(helper.mock.callCount(), 2);
+			});
+		});
+
+		it("cleans up an implicit dependency a reactivated consumer no longer requests", () => {
+			let requires = [ 'base', 'helper' ];
+			const app = new App(null, { moduleClass: () => Promise.resolve(class {}) });
+			return app.loadBundle({
+				base: class {},
+				consumer: function(app) {
+					app.require(requires, () => {});
+				}
+			}).then(() => {
+				assert.ok(app.getModule('helper'));
+				app.deactivate('base');
+				requires = [ 'base' ];
+				return app.activate('base');
+			}).then(() => {
+				assert.ok(app.getModule('consumer'));
+				assert.strictEqual(app.getModule('helper'), undefined);
+			});
+		});
+
+		it("reuses a nested implicit dependency when the shorter branch stays blocked", t => {
+			const { createModule } = getContext();
+			const shared = t.mock.fn(function() {});
+			const implicit = { shared };
+			let previous = 'shared';
+			for (let i = 0; i < 8; i++) {
+				const name = 'step' + i;
+				implicit[name] = createModule(name, [ previous ]);
+				previous = name;
+			}
+			const app = new App({ blocker: { active: false }}, {
+				moduleClass: name => Promise.resolve(implicit[name])
+			});
+			return app.loadBundle({
+				base: class {},
+				blocker: class {},
+				short: createModule('short', [ 'base', 'shared', 'blocker' ]),
+				long: createModule('long', [ 'base', previous ])
+			}).then(() => {
+				assert.ok(app.getModule('long'));
+				app.deactivate('base');
+				assert.strictEqual(app.getModule('shared'), undefined);
+				const count = shared.mock.callCount();
+				return app.activate('base').then(() => {
+					assert.strictEqual(shared.mock.callCount(), count + 1);
+					assert.ok(app.getModule('long'));
+					assert.strictEqual(app.getModule('step0').module.shared, app.getModule('shared'));
+					return app.loadModules([ 'short' ]);
+				});
+			}).then(result => {
+				assert.deepStrictEqual(Object.keys(result.errors.short.blockedBy), [ 'blocker' ]);
+			});
+		});
+
 		it("reports only the remaining blockers after partial reactivation", () => {
 			const app = new App({ a: { active: false }, b: { active: false }});
 			const requires = names => class {

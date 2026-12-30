@@ -93,8 +93,7 @@ class App {
 	 * @returns {Promise.<App~loadResults>} Promise of the load results. Will always resolve.
 	 */
 	loadModules(moduleNames) {
-		return this._loadInstances(moduleNames)
-			.then(this._toLoadResults);
+		return this._loadInstances(moduleNames);
 	}
 
 	/**
@@ -174,25 +173,54 @@ class App {
 	 */
 	_reloadDependants(modInst) {
 		const affected = new Set([ modInst ]);
+		const reload = new Set();
 		for (const parent of affected) {
 			for (const name of parent.dependants) {
 				const dependant = this._module[name];
+				if (affected.has(dependant)) continue;
+
 				if (dependant.state === 'blocked' || dependant.state === 'passive') {
-					affected.add(dependant);
+					if (dependant.explicit) {
+						reload.add(dependant);
+					} else {
+						// Leave unused branches dormant until a consumer requires them.
+						dependant.setState('passive');
+					}
+				} else if (!dependant.isActive()) {
+					continue;
+				}
+				// Another activation may already be loading this module while
+				// some of its dependants are still blocked.
+				affected.add(dependant);
+			}
+		}
+
+		// Include the implicit dependencies of reloading consumers up front.
+		// Otherwise a shorter, blocked branch can dispose a shared dependency
+		// before a longer branch has registered its interest.
+		for (const current of reload) {
+			for (const name of current.requires) {
+				const dependency = this._module[name];
+				if (dependency.state === 'passive') {
+					affected.add(dependency);
+					reload.add(dependency);
 				}
 			}
 		}
 
-		// Publish each creation promise before constructors can require one another.
-		const promises = [];
+		// Reloaded modules will register their dependencies again in require().
 		for (const current of affected) {
-			// Reloaded modules will register their dependencies again in require().
-			current.dependants = current.dependants.filter(name => !affected.has(this._module[name]));
-			if (current !== modInst) {
-				promises.push(this._startLoad(current));
-			}
+			current.dependants = current.dependants.filter(name => !reload.has(this._module[name]));
 		}
-		return Promise.all(promises);
+		return Promise.all(Array.from(reload, current => this._startLoad(current))).then(instances => {
+			// A constructor can change its requirements or fail before calling require().
+			for (const current of instances) {
+				if (current.state === 'ready') {
+					this._cleanImplicit(current);
+				}
+			}
+			return instances;
+		});
 	}
 
 	// eslint-disable-next-line valid-jsdoc
@@ -241,21 +269,20 @@ class App {
 	 * Loads a list of modules.
 	 * @param {Array.<string>} modNames Array of module names to load
 	 * @param {string} [loadedBy] Name of module loading the instances. Defaults to null.
-	 * @returns {Promise.<Array.<ModuleInstance>>} Promise of the ModuleInstance array. Will always resolve.
+	 * @param {Function} [onLoad] Consumes the load results as soon as all current loads settle.
+	 * @returns {Promise} Promise of the load results or the callback's return value.
 	 * @private
 	 */
-	_loadInstances(modNames, loadedBy = null) {
-		// Quick escape
-		if (!modNames || !modNames.length) {
-			return Promise.resolve([]);
-		}
-
-		let promises = [];
-		for (let i = 0; i < modNames.length; i++) {
-			promises.push(this._loadInstance(modNames[i], loadedBy));
-		}
-
-		return Promise.all(promises);
+	_loadInstances(modNames, loadedBy = null, onLoad = result => result) {
+		const promises = Array.from(modNames || [], name => this._loadInstance(name, loadedBy));
+		return Promise.all(promises).then(modInsts => {
+			// Another activation may have replaced a blocked dependency's load
+			// while we were waiting. Consume the results only after its new load.
+			if (modInsts.some((modInst, i) => modInst.promise !== promises[i] || modInst.state === 'passive')) {
+				return this._loadInstances(modNames, loadedBy, onLoad);
+			}
+			return onLoad(this._toLoadResults(modInsts));
+		});
 	}
 
 	/**
@@ -383,12 +410,7 @@ class App {
 		}
 
 		// Load required modules
-		return this._loadInstances(
-			modInst.requires,
-			modInst.name
-		).then(modInsts => {
-			let result = this._toLoadResults(modInsts);
-
+		return this._loadInstances(modInst.requires, modInst.name, result => {
 			if (result.errors) {
 				modInst.setState('blocked', result.errors);
 				// Clean up any implicitly loaded module
@@ -472,10 +494,11 @@ class App {
 		// Has the instance already been disposed?
 		if (!instance) return;
 
-		// Dispose any dependants
-		for (let i = 0; i < modInst.dependants.length; i++) {
-			var depName = modInst.dependants[i];
-			this._disposeInstance(this._module[depName], 'blocked');
+		// A passive module has no active dependants and is not a blocker.
+		if (state !== 'passive') {
+			for (const depName of modInst.dependants) {
+				this._disposeInstance(this._module[depName], 'blocked');
+			}
 		}
 
 		// Dispose instance
