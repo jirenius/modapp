@@ -19,8 +19,9 @@
     "build:umd:min": "cross-env BABEL_ENV=es NODE_ENV=production rollup src/index.js --config --file dist/modapp.min.js",
     "build:docs": "jsdoc2md -f ./src/class/App.js -f ./src/class/AppExt.js -f ./src/interface/AppModule.js -f ./src/interface/Component.js -f ./src/interface/Model.js -f ./src/interface/Collection.js -f ./src/interface/Readyable.js -f ./src/interface/LocaleString.js > ./docs/docs.md",
     "eslint": "eslint src/**/*.js",
-    "jest": "jest src --coverage",
-    "test": "npm run eslint && npm run jest"
+    "test": "npm run eslint && npm run test:unit",
+    "test:unit": "node --test \"src/**/*.test.js\"",
+    "coverage": "node --test --experimental-test-coverage \"src/**/*.test.js\""
   },
   "repository": {
     "type": "git",
@@ -35,10 +36,8 @@
     "@babel/preset-env": "^7.19.4",
     "@rollup/plugin-babel": "^5.3.1",
     "@rollup/plugin-node-resolve": "^8.4.0",
-    "babel-jest": "^26.6.3",
     "cross-env": "^7.0.2",
     "eslint": "^7.13.0",
-    "jest": "^26.6.3",
     "jsdoc-to-markdown": "^8.0.0",
     "rimraf": "^3.0.2",
     "rollup": "^2.79.1",

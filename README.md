@@ -110,6 +110,14 @@ Disposes the app module, removing any items or callbacks previously registered w
 in the *app.require* callback.  
 Once disposed, no more calls will be done to the module instance.
 
+## Development
+
+Use Node.js 24 or newer for development. Run `npm install` in the repository root to install dependencies.
+
+- `npm test` runs ESLint and the unit tests.
+- `npm run test:unit` runs the unit tests directly from `src/` with the built-in Node.js test runner.
+- `npm run coverage` runs the same tests and prints a coverage report.
+
 ## Documentation
 
 [Markdown documentation](https://github.com/jirenius/modapp/blob/master/docs/docs.md)
